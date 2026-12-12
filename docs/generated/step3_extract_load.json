@@ -1,0 +1,119 @@
+{
+  "load_date": "2026-12-12",
+  "manifests": [
+    {
+      "dataset": "bluebikes_trips",
+      "source_system": "PostgreSQL 16",
+      "source_object": "database bluebikes, table public.trips",
+      "extract_query": "COPY (SELECT * FROM public.trips) TO STDOUT WITH (FORMAT csv, HEADER true)",
+      "transformation_applied": "none (values exported exactly as stored in the source system)",
+      "extract_started_at_utc": "2026-12-12T09:52:57+00:00",
+      "extract_finished_at_utc": "2026-12-12T09:53:09+00:00",
+      "date_loaded": "2026-12-12",
+      "s3_prefix": "s3://ds4300-bluebikes-local/raw/bluebikes_trips/2026-12-12/",
+      "files": [
+        {
+          "file_name": "trips.csv.gz",
+          "s3_key": "raw/bluebikes_trips/2026-12-12/trips.csv.gz",
+          "format": "CSV with header row, gzip-compressed",
+          "bytes": 61858467,
+          "md5": "2e33a4e2d1653172c7e47bf3ed3d0d6e",
+          "rows": 1668165
+        }
+      ],
+      "row_count_step2_baseline": 1668165,
+      "row_count_in_source_at_extract": 1668165,
+      "row_count_extracted": 1668165,
+      "row_count_in_s3": 1668165,
+      "counts_match_baseline": true,
+      "objects_replaced_in_prefix": 2
+    },
+    {
+      "dataset": "gbfs_station_information",
+      "source_system": "MongoDB 7",
+      "source_object": "database gbfs, collection station_information",
+      "extract_query": "db.station_information.find({}).sort({_id: 1})  [database gbfs]",
+      "transformation_applied": "none (values exported exactly as stored in the source system)",
+      "extract_started_at_utc": "2026-12-12T09:53:13+00:00",
+      "extract_finished_at_utc": "2026-12-12T09:53:13+00:00",
+      "date_loaded": "2026-12-12",
+      "s3_prefix": "s3://ds4300-bluebikes-local/raw/gbfs_station_information/2026-12-12/",
+      "files": [
+        {
+          "file_name": "station_information.jsonl",
+          "s3_key": "raw/gbfs_station_information/2026-12-12/station_information.jsonl",
+          "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
+          "bytes": 371255,
+          "md5": "3be58e199cd39849b9a4ce2333596b2a",
+          "rows": 596
+        }
+      ],
+      "row_count_step2_baseline": 596,
+      "row_count_in_source_at_extract": 596,
+      "row_count_extracted": 596,
+      "row_count_in_s3": 596,
+      "counts_match_baseline": true,
+      "objects_replaced_in_prefix": 2
+    },
+    {
+      "dataset": "gbfs_system_regions",
+      "source_system": "MongoDB 7",
+      "source_object": "database gbfs, collection system_regions",
+      "extract_query": "db.system_regions.find({}).sort({_id: 1})  [database gbfs]",
+      "transformation_applied": "none (values exported exactly as stored in the source system)",
+      "extract_started_at_utc": "2026-12-12T09:53:13+00:00",
+      "extract_finished_at_utc": "2026-12-12T09:53:13+00:00",
+      "date_loaded": "2026-12-12",
+      "s3_prefix": "s3://ds4300-bluebikes-local/raw/gbfs_system_regions/2026-12-12/",
+      "files": [
+        {
+          "file_name": "system_regions.jsonl",
+          "s3_key": "raw/gbfs_system_regions/2026-12-12/system_regions.jsonl",
+          "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
+          "bytes": 1436,
+          "md5": "dc77c46bc967ecf4e9ebe728231dbed4",
+          "rows": 17
+        }
+      ],
+      "row_count_step2_baseline": 17,
+      "row_count_in_source_at_extract": 17,
+      "row_count_extracted": 17,
+      "row_count_in_s3": 17,
+      "counts_match_baseline": true,
+      "objects_replaced_in_prefix": 2
+    },
+    {
+      "dataset": "noaa_daily_weather",
+      "source_system": "MongoDB 7",
+      "source_object": "database noaa, collection daily_summaries",
+      "extract_query": "db.daily_summaries.find({}).sort({_id: 1})  [database noaa]",
+      "transformation_applied": "none (values exported exactly as stored in the source system)",
+      "extract_started_at_utc": "2026-12-12T09:53:13+00:00",
+      "extract_finished_at_utc": "2026-12-12T09:53:13+00:00",
+      "date_loaded": "2026-12-12",
+      "s3_prefix": "s3://ds4300-bluebikes-local/raw/noaa_daily_weather/2026-12-12/",
+      "files": [
+        {
+          "file_name": "daily_summaries.jsonl",
+          "s3_key": "raw/noaa_daily_weather/2026-12-12/daily_summaries.jsonl",
+          "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
+          "bytes": 33568,
+          "md5": "b1b5b27c83c6941efff50a443babbc0b",
+          "rows": 92
+        }
+      ],
+      "row_count_step2_baseline": 92,
+      "row_count_in_source_at_extract": 92,
+      "row_count_extracted": 92,
+      "row_count_in_s3": 92,
+      "counts_match_baseline": true,
+      "objects_replaced_in_prefix": 2
+    }
+  ],
+  "objects_in_prefix": {
+    "bluebikes_trips": 2,
+    "gbfs_station_information": 2,
+    "gbfs_system_regions": 2,
+    "noaa_daily_weather": 2
+  }
+}

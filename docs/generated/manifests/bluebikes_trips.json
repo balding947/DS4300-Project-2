@@ -1,0 +1,27 @@
+{
+  "dataset": "bluebikes_trips",
+  "source_system": "PostgreSQL 16",
+  "source_object": "database bluebikes, table public.trips",
+  "extract_query": "COPY (SELECT * FROM public.trips) TO STDOUT WITH (FORMAT csv, HEADER true)",
+  "transformation_applied": "none (values exported exactly as stored in the source system)",
+  "extract_started_at_utc": "2026-12-12T09:52:57+00:00",
+  "extract_finished_at_utc": "2026-12-12T09:53:09+00:00",
+  "date_loaded": "2026-12-12",
+  "s3_prefix": "s3://ds4300-bluebikes-local/raw/bluebikes_trips/2026-12-12/",
+  "files": [
+    {
+      "file_name": "trips.csv.gz",
+      "s3_key": "raw/bluebikes_trips/2026-12-12/trips.csv.gz",
+      "format": "CSV with header row, gzip-compressed",
+      "bytes": 61858467,
+      "md5": "2e33a4e2d1653172c7e47bf3ed3d0d6e",
+      "rows": 1668165
+    }
+  ],
+  "row_count_step2_baseline": 1668165,
+  "row_count_in_source_at_extract": 1668165,
+  "row_count_extracted": 1668165,
+  "row_count_in_s3": 1668165,
+  "counts_match_baseline": true,
+  "objects_replaced_in_prefix": 2
+}

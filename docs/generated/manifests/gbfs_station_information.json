@@ -1,0 +1,27 @@
+{
+  "dataset": "gbfs_station_information",
+  "source_system": "MongoDB 7",
+  "source_object": "database gbfs, collection station_information",
+  "extract_query": "db.station_information.find({}).sort({_id: 1})  [database gbfs]",
+  "transformation_applied": "none (values exported exactly as stored in the source system)",
+  "extract_started_at_utc": "2026-12-12T09:53:13+00:00",
+  "extract_finished_at_utc": "2026-12-12T09:53:13+00:00",
+  "date_loaded": "2026-12-12",
+  "s3_prefix": "s3://ds4300-bluebikes-local/raw/gbfs_station_information/2026-12-12/",
+  "files": [
+    {
+      "file_name": "station_information.jsonl",
+      "s3_key": "raw/gbfs_station_information/2026-12-12/station_information.jsonl",
+      "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
+      "bytes": 371255,
+      "md5": "3be58e199cd39849b9a4ce2333596b2a",
+      "rows": 596
+    }
+  ],
+  "row_count_step2_baseline": 596,
+  "row_count_in_source_at_extract": 596,
+  "row_count_extracted": 596,
+  "row_count_in_s3": 596,
+  "counts_match_baseline": true,
+  "objects_replaced_in_prefix": 2
+}

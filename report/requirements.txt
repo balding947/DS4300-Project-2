@@ -1,0 +1,4 @@
+# Only needed to rebuild the slide deck (python report/build_report.py); the pipeline itself runs in Docker.
+# The PDF export also needs LibreOffice (soffice) on the PATH or in its default install location.
+python-pptx==1.0.2
+lxml==6.0.2

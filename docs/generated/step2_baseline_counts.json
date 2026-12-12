@@ -1,0 +1,100 @@
+{
+  "generated_at": "2026-12-12T09:52:57+00:00",
+  "bootstrap_started_at": "2026-12-12T09:52:51+00:00",
+  "downloads": [
+    {
+      "file": "202607-bluebikes-tripdata.zip",
+      "url": "https://s3.amazonaws.com/hubway-data/202607-bluebikes-tripdata.zip",
+      "status": "cached",
+      "bytes": 21350439
+    },
+    {
+      "file": "202608-bluebikes-tripdata.zip",
+      "url": "https://s3.amazonaws.com/hubway-data/202608-bluebikes-tripdata.zip",
+      "status": "cached",
+      "bytes": 22461227
+    },
+    {
+      "file": "202609-bluebikes-tripdata.csv",
+      "url": "https://s3.amazonaws.com/hubway-data/202609-bluebikes-tripdata.csv",
+      "status": "cached",
+      "bytes": 132839377
+    },
+    {
+      "file": "gbfs_station_information.json",
+      "url": "https://gbfs.lyft.com/gbfs/1.1/bos/en/station_information.json",
+      "status": "cached",
+      "bytes": 345115
+    },
+    {
+      "file": "gbfs_system_regions.json",
+      "url": "https://gbfs.lyft.com/gbfs/1.1/bos/en/system_regions.json",
+      "status": "cached",
+      "bytes": 768
+    },
+    {
+      "file": "noaa_daily_summaries_USW00014739_2026-07-01_2026-09-30.json",
+      "url": "https://www.ncei.noaa.gov/access/services/data/v1?dataset=daily-summaries&stations=USW00014739&startDate=2026-07-01&endDate=2026-09-30&format=json&units=standard&includeStationName=true&includeStationLocation=1",
+      "status": "cached",
+      "bytes": 26785
+    }
+  ],
+  "datasets": {
+    "bluebikes_trips": {
+      "source_system": "PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu",
+      "object": "bluebikes.public.trips",
+      "count": 1668165,
+      "unit": "rows",
+      "per_file": [
+        {
+          "file": "202607-bluebikes-tripdata.zip",
+          "csv_member": "202607-bluebikes-tripdata.csv",
+          "rows_loaded": 530297
+        },
+        {
+          "file": "202608-bluebikes-tripdata.zip",
+          "csv_member": "202608-bluebikes-tripdata.csv",
+          "rows_loaded": 582663
+        },
+        {
+          "file": "202609-bluebikes-tripdata.csv",
+          "csv_member": "202609-bluebikes-tripdata.csv",
+          "rows_loaded": 555205
+        }
+      ]
+    },
+    "gbfs_station_information": {
+      "source_system": "MongoDB 7.0.50",
+      "object": "gbfs.station_information",
+      "count": 596,
+      "unit": "documents",
+      "details": {
+        "documents": 596,
+        "feed_last_updated_epoch": 1797065240,
+        "feed_last_updated_utc": "2026-12-12T08:47:20+00:00",
+        "feed_version": "1.1"
+      }
+    },
+    "gbfs_system_regions": {
+      "source_system": "MongoDB 7.0.50",
+      "object": "gbfs.system_regions",
+      "count": 17,
+      "unit": "documents",
+      "details": {
+        "documents": 17,
+        "feed_last_updated_epoch": 1797065360
+      }
+    },
+    "noaa_daily_weather": {
+      "source_system": "MongoDB 7.0.50",
+      "object": "noaa.daily_summaries",
+      "count": 92,
+      "unit": "documents",
+      "details": {
+        "documents": 92,
+        "first_date": "2026-07-01",
+        "last_date": "2026-09-30"
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "dataset": "gbfs_system_regions",
+  "source_system": "MongoDB 7",
+  "source_object": "database gbfs, collection system_regions",
+  "extract_query": "db.system_regions.find({}).sort({_id: 1})  [database gbfs]",
+  "transformation_applied": "none (values exported exactly as stored in the source system)",
+  "extract_started_at_utc": "2026-12-12T09:53:13+00:00",
+  "extract_finished_at_utc": "2026-12-12T09:53:13+00:00",
+  "date_loaded": "2026-12-12",
+  "s3_prefix": "s3://ds4300-bluebikes-local/raw/gbfs_system_regions/2026-12-12/",
+  "files": [
+    {
+      "file_name": "system_regions.jsonl",
+      "s3_key": "raw/gbfs_system_regions/2026-12-12/system_regions.jsonl",
+      "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
+      "bytes": 1436,
+      "md5": "dc77c46bc967ecf4e9ebe728231dbed4",
+      "rows": 17
+    }
+  ],
+  "row_count_step2_baseline": 17,
+  "row_count_in_source_at_extract": 17,
+  "row_count_extracted": 17,
+  "row_count_in_s3": 17,
+  "counts_match_baseline": true,
+  "objects_replaced_in_prefix": 2
+}
