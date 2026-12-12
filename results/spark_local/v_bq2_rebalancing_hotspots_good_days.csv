@@ -1,0 +1,16 @@
+station_id,station_name,region_name,capacity,avg_daily_departures,avg_daily_arrivals,avg_daily_net_flow,net_flow_per_dock,rebalancing_action,imbalance_rank
+M32037,Ames St at Main St,Cambridge,19,147.8,185.4,37.6,1.98,Fills: remove bikes,1
+A32004,Longwood Ave at Binney St,Boston,15,99.3,121.5,22.2,1.48,Fills: remove bikes,2
+B32063,St. Alphonsus St at Tremont St,Boston,18,68.0,57.8,-10.2,-0.56,Empties: deliver bikes,3
+B32032,Government Center - Cambridge St at Court St,Boston,40,66.0,47.4,-18.7,-0.47,Empties: deliver bikes,4
+D32054,The Overlook at St. Gabriel's,Boston,19,20.9,12.6,-8.4,-0.44,Empties: deliver bikes,5
+M32045,Museum of Science,Cambridge,19,29.3,21.1,-8.2,-0.43,Empties: deliver bikes,6
+C32022,Newmarket Square T Stop - Massachusetts Ave at Newmarket Square,Boston,15,36.1,42.5,6.5,0.43,Fills: remove bikes,7
+M32061,Mass Ave at Albany St,Cambridge,18,109.3,101.6,-7.8,-0.43,Empties: deliver bikes,8
+B32056,Tremont St at Hamilton Pl,Boston,19,31.5,23.5,-8.0,-0.42,Empties: deliver bikes,9
+M32006,MIT at Mass Ave / Amherst St,Cambridge,31,273.7,261.5,-12.1,-0.39,Empties: deliver bikes,10
+M32053,One Memorial Drive,Cambridge,19,30.3,23.1,-7.2,-0.38,Empties: deliver bikes,11
+M32064,75 Binney St,Cambridge,18,44.0,37.3,-6.8,-0.38,Empties: deliver bikes,12
+A32058,Tremont St at Court St,Boston,19,67.2,60.1,-7.1,-0.38,Empties: deliver bikes,13
+S32037,Craigie St at Summer St,Somerville,19,25.2,18.3,-7.0,-0.37,Empties: deliver bikes,14
+A32023,Bunker Hill Community College,Boston,23,26.9,18.6,-8.3,-0.36,Empties: deliver bikes,15

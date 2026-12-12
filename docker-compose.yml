@@ -1,0 +1,71 @@
+# DS4300 Project 2 - Bluebikes ELT pipeline.
+#
+#   cp .env.example .env      # fill in S3_BUCKET + AWS credentials
+#   docker compose up --build
+#
+# `up` starts the two source systems, waits until they are healthy, then the one-shot
+# `pipeline` container bootstraps the sources and runs Steps 2-7 (see run_pipeline.sh).
+name: ds4300-bluebikes-elt
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: bluebikes-postgres
+    attach: false          # keep database logs out of `up` output (see: docker compose logs postgres)
+    environment:
+      POSTGRES_USER: bluebikes
+      POSTGRES_PASSWORD: bluebikes
+      POSTGRES_DB: bluebikes
+    ports:
+      - "5433:5432"          # host port 5433 to avoid clashing with a local PostgreSQL
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bluebikes -d bluebikes"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mongo:
+    image: mongo:7
+    container_name: bluebikes-mongo
+    attach: false          # keep database logs out of `up` output (see: docker compose logs mongo)
+    command: ["mongod", "--quiet"]   # keep connection chatter out of the `docker compose up` log
+    ports:
+      - "27018:27017"        # host port 27018 to avoid clashing with a local MongoDB
+    volumes:
+      - mongodata:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  pipeline:
+    build: .
+    image: ds4300-bluebikes-pipeline:latest
+    container_name: bluebikes-pipeline
+    env_file:
+      - path: .env
+        required: false      # the pipeline itself explains what is missing
+    environment:
+      PIPELINE_MODE: ${PIPELINE_MODE:-aws}
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: bluebikes
+      PGPASSWORD: bluebikes
+      PGDATABASE: bluebikes
+      MONGO_URI: mongodb://mongo:27017
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data                     # cached source downloads
+      - ./docs/generated:/app/docs/generated # evidence written by every step
+      - ./results:/app/results               # Athena / query results
+
+volumes:
+  pgdata:
+  mongodata:

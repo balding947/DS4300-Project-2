@@ -1,0 +1,7 @@
+day_type,precip_category,precip_order,days,avg_daily_trips,avg_daily_member_trips,avg_daily_casual_trips,casual_share,avg_trips_per_dock,pct_trips_vs_dry,pct_member_vs_dry,pct_casual_vs_dry
+Weekend/Holiday,Dry,1,20,18102.0,9955.0,8148.0,0.45,1.67,0.0,0.0,0.0
+Weekend/Holiday,Light rain,2,4,13876.0,7746.0,6130.0,0.442,1.28,-23.3,-22.2,-24.8
+Weekend/Holiday,Heavy rain,3,4,6991.0,4579.0,2412.0,0.345,0.65,-61.4,-54.0,-70.4
+Weekday,Dry,1,47,20190.0,14079.0,6110.0,0.303,1.87,0.0,0.0,0.0
+Weekday,Light rain,2,9,19220.0,13771.0,5449.0,0.283,1.78,-4.8,-2.2,-10.8
+Weekday,Heavy rain,3,8,12585.0,9224.0,3361.0,0.267,1.17,-37.7,-34.5,-45.0

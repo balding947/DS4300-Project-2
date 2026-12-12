@@ -1,0 +1,22 @@
+# secrets
+.env
+
+# large source downloads (re-downloaded automatically by the bootstrap step)
+data/downloads/*.zip
+data/downloads/*.csv
+data/downloads/*.part
+
+# python / spark artefacts
+__pycache__/
+*.pyc
+.venv/
+spark-warehouse/
+metastore_db/
+derby.log
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

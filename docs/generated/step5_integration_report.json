@@ -1,0 +1,571 @@
+{
+  "joins": {
+    "total_trips": 1668165,
+    "gbfs_stations": 596,
+    "trips_to_gbfs_start": {
+      "trip_rows_matched": 1584403,
+      "trip_rows_null_station_id": 1012,
+      "trip_rows_null_station_id_by_bike_type": {
+        "electric_bike": 1012
+      },
+      "trip_rows_null_station_id_missing_coordinates": 0,
+      "trip_rows_code_not_in_gbfs": 82750,
+      "distinct_codes_not_in_gbfs": 37,
+      "top_codes_not_in_gbfs": [
+        {
+          "station_code": "A32046",
+          "name_in_trip_file": "Canal St at Causeway St",
+          "trips": 10237
+        },
+        {
+          "station_code": "B32000",
+          "name_in_trip_file": "Newbury St at Hereford St",
+          "trips": 9505
+        },
+        {
+          "station_code": "D32081",
+          "name_in_trip_file": "Boylston T Stop",
+          "trips": 6678
+        },
+        {
+          "station_code": "D32047",
+          "name_in_trip_file": "Clarendon St at Newbury St",
+          "trips": 5624
+        },
+        {
+          "station_code": "D32055",
+          "name_in_trip_file": "Boylston St at Dartmouth St",
+          "trips": 4455
+        },
+        {
+          "station_code": "D32050",
+          "name_in_trip_file": "Blossom St at Charles St",
+          "trips": 4428
+        },
+        {
+          "station_code": "C32010",
+          "name_in_trip_file": "Congress St at Sleeper St",
+          "trips": 4001
+        },
+        {
+          "station_code": "C32002",
+          "name_in_trip_file": "Boston Medical Center - E Concord St at Harrison Ave",
+          "trips": 3903
+        },
+        {
+          "station_code": "C32067",
+          "name_in_trip_file": "Washington St at Peters Park",
+          "trips": 3780
+        },
+        {
+          "station_code": "D32058",
+          "name_in_trip_file": "Brighton Ave at Linden St",
+          "trips": 3769
+        },
+        {
+          "station_code": "A32015",
+          "name_in_trip_file": "N. Harvard St at Harvard Way",
+          "trips": 3335
+        },
+        {
+          "station_code": "B32039",
+          "name_in_trip_file": "Huntington Ave at Colburn St",
+          "trips": 2762
+        },
+        {
+          "station_code": "D32012",
+          "name_in_trip_file": "Post Office Square",
+          "trips": 2709
+        },
+        {
+          "station_code": "A32047",
+          "name_in_trip_file": "Broad St at Central St",
+          "trips": 2215
+        },
+        {
+          "station_code": "E32008",
+          "name_in_trip_file": "Centre St at Seaverns Ave",
+          "trips": 1613
+        },
+        {
+          "station_code": "E32002",
+          "name_in_trip_file": "Jamaicaway at Perkins St",
+          "trips": 1568
+        },
+        {
+          "station_code": "D32026",
+          "name_in_trip_file": "Hayes Square - Vine St at Moulton St",
+          "trips": 1292
+        },
+        {
+          "station_code": "E32004",
+          "name_in_trip_file": "Egleston Square - Atherton St at Washington St",
+          "trips": 1195
+        },
+        {
+          "station_code": "C32031",
+          "name_in_trip_file": "Ryan Playground - Dorchester Ave at Harbor View St",
+          "trips": 1142
+        },
+        {
+          "station_code": "B32030",
+          "name_in_trip_file": "Walnut Ave at Warren St",
+          "trips": 1131
+        },
+        {
+          "station_code": "D32076",
+          "name_in_trip_file": "Oak Square - Washington St at Bigelow St",
+          "trips": 1127
+        },
+        {
+          "station_code": "C32116",
+          "name_in_trip_file": "Dorchester Ave at Savin Hill Ave",
+          "trips": 902
+        },
+        {
+          "station_code": "D320670",
+          "name_in_trip_file": "Commonwealth Ave at Chestnut Hill Dr",
+          "trips": 892
+        },
+        {
+          "station_code": "A32029",
+          "name_in_trip_file": "Piers Park",
+          "trips": 802
+        },
+        {
+          "station_code": "C32019",
+          "name_in_trip_file": "Uphams Corner",
+          "trips": 581
+        },
+        {
+          "station_code": "B32057",
+          "name_in_trip_file": "Blue Hill Ave at Southwood St",
+          "trips": 542
+        },
+        {
+          "station_code": "C32081",
+          "name_in_trip_file": "Washington St at Denton Terr",
+          "trips": 424
+        },
+        {
+          "station_code": "A32034",
+          "name_in_trip_file": "Glendon St at Condor St",
+          "trips": 403
+        },
+        {
+          "station_code": "C32042",
+          "name_in_trip_file": "Washington St at Bowdoin St",
+          "trips": 389
+        },
+        {
+          "station_code": "C32065",
+          "name_in_trip_file": "Adams St at Mallet St.",
+          "trips": 363
+        },
+        {
+          "station_code": "C32096",
+          "name_in_trip_file": "Knoll St at Centre St",
+          "trips": 299
+        },
+        {
+          "station_code": "C32049",
+          "name_in_trip_file": "Thetford Ave at Norfolk St",
+          "trips": 196
+        },
+        {
+          "station_code": "V32009",
+          "name_in_trip_file": "Pope John High School",
+          "trips": 169
+        },
+        {
+          "station_code": "C32083",
+          "name_in_trip_file": "Washington St at Walsh Playground",
+          "trips": 146
+        },
+        {
+          "station_code": "X32999",
+          "name_in_trip_file": "18 Dorrance Warehouse",
+          "trips": 102
+        },
+        {
+          "station_code": "C32101",
+          "name_in_trip_file": "American Legion Hwy at Hyde Park Ave",
+          "trips": 69
+        },
+        {
+          "station_code": "BCBS01",
+          "name_in_trip_file": "BCBS Hingham",
+          "trips": 2
+        }
+      ],
+      "gbfs_stations_with_no_trip_rows": 11,
+      "gbfs_stations_with_no_trip_rows_list": [
+        {
+          "k": "A320469",
+          "station_name": "100 South Campus Dr",
+          "region_name": "Boston"
+        },
+        {
+          "k": "C602635",
+          "station_name": "Oxford Park",
+          "region_name": "Revere"
+        },
+        {
+          "k": "F32017",
+          "station_name": "490 Boston Ave",
+          "region_name": "Unassigned (no region_id)"
+        },
+        {
+          "k": "M32102",
+          "station_name": "Donnelly Field",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "M32103",
+          "station_name": "Francis Ave at Bryant St",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "M32104",
+          "station_name": "Western Ave at Franklin St",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "M32105",
+          "station_name": "Western Ave at Memorial Dr",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "S32039",
+          "station_name": "Elm St at Burnside",
+          "region_name": "Somerville"
+        },
+        {
+          "k": "T32012",
+          "station_name": "Salem MBTA - Lower Level",
+          "region_name": "Unassigned (no region_id)"
+        },
+        {
+          "k": "W32013",
+          "station_name": "Watertown High School",
+          "region_name": "Watertown"
+        },
+        {
+          "k": "Z32999",
+          "station_name": "Cummins Highway at Blue Hill Ave T Stop",
+          "region_name": "Boston"
+        }
+      ]
+    },
+    "trips_to_gbfs_end": {
+      "trip_rows_matched": 1582030,
+      "trip_rows_null_station_id": 3516,
+      "trip_rows_null_station_id_by_bike_type": {
+        "classic_bike": 1174,
+        "electric_bike": 2342
+      },
+      "trip_rows_null_station_id_missing_coordinates": 1145,
+      "trip_rows_code_not_in_gbfs": 82619,
+      "distinct_codes_not_in_gbfs": 37,
+      "top_codes_not_in_gbfs": [
+        {
+          "station_code": "A32046",
+          "name_in_trip_file": "Canal St at Causeway St",
+          "trips": 10334
+        },
+        {
+          "station_code": "B32000",
+          "name_in_trip_file": "Newbury St at Hereford St",
+          "trips": 9325
+        },
+        {
+          "station_code": "D32081",
+          "name_in_trip_file": "Boylston T Stop",
+          "trips": 6690
+        },
+        {
+          "station_code": "D32047",
+          "name_in_trip_file": "Clarendon St at Newbury St",
+          "trips": 5800
+        },
+        {
+          "station_code": "D32055",
+          "name_in_trip_file": "Boylston St at Dartmouth St",
+          "trips": 4372
+        },
+        {
+          "station_code": "D32050",
+          "name_in_trip_file": "Blossom St at Charles St",
+          "trips": 4331
+        },
+        {
+          "station_code": "C32010",
+          "name_in_trip_file": "Congress St at Sleeper St",
+          "trips": 4136
+        },
+        {
+          "station_code": "C32002",
+          "name_in_trip_file": "Boston Medical Center - E Concord St at Harrison Ave",
+          "trips": 4027
+        },
+        {
+          "station_code": "D32058",
+          "name_in_trip_file": "Brighton Ave at Linden St",
+          "trips": 3964
+        },
+        {
+          "station_code": "C32067",
+          "name_in_trip_file": "Washington St at Peters Park",
+          "trips": 3939
+        },
+        {
+          "station_code": "A32015",
+          "name_in_trip_file": "N. Harvard St at Harvard Way",
+          "trips": 3323
+        },
+        {
+          "station_code": "D32012",
+          "name_in_trip_file": "Post Office Square",
+          "trips": 2571
+        },
+        {
+          "station_code": "B32039",
+          "name_in_trip_file": "Huntington Ave at Colburn St",
+          "trips": 2504
+        },
+        {
+          "station_code": "A32047",
+          "name_in_trip_file": "Broad St at Central St",
+          "trips": 2298
+        },
+        {
+          "station_code": "E32008",
+          "name_in_trip_file": "Centre St at Seaverns Ave",
+          "trips": 1647
+        },
+        {
+          "station_code": "E32002",
+          "name_in_trip_file": "Jamaicaway at Perkins St",
+          "trips": 1429
+        },
+        {
+          "station_code": "D32026",
+          "name_in_trip_file": "Hayes Square - Vine St at Moulton St",
+          "trips": 1304
+        },
+        {
+          "station_code": "D32076",
+          "name_in_trip_file": "Oak Square - Washington St at Bigelow St",
+          "trips": 1186
+        },
+        {
+          "station_code": "C32031",
+          "name_in_trip_file": "Ryan Playground - Dorchester Ave at Harbor View St",
+          "trips": 1173
+        },
+        {
+          "station_code": "E32004",
+          "name_in_trip_file": "Egleston Square - Atherton St at Washington St",
+          "trips": 1150
+        },
+        {
+          "station_code": "C32116",
+          "name_in_trip_file": "Dorchester Ave at Savin Hill Ave",
+          "trips": 1014
+        },
+        {
+          "station_code": "B32030",
+          "name_in_trip_file": "Walnut Ave at Warren St",
+          "trips": 918
+        },
+        {
+          "station_code": "A32029",
+          "name_in_trip_file": "Piers Park",
+          "trips": 807
+        },
+        {
+          "station_code": "D320670",
+          "name_in_trip_file": "Commonwealth Ave at Chestnut Hill Dr",
+          "trips": 719
+        },
+        {
+          "station_code": "C32019",
+          "name_in_trip_file": "Uphams Corner",
+          "trips": 657
+        },
+        {
+          "station_code": "B32057",
+          "name_in_trip_file": "Blue Hill Ave at Southwood St",
+          "trips": 546
+        },
+        {
+          "station_code": "A32034",
+          "name_in_trip_file": "Glendon St at Condor St",
+          "trips": 428
+        },
+        {
+          "station_code": "C32081",
+          "name_in_trip_file": "Washington St at Denton Terr",
+          "trips": 407
+        },
+        {
+          "station_code": "C32065",
+          "name_in_trip_file": "Adams St at Mallet St.",
+          "trips": 372
+        },
+        {
+          "station_code": "C32042",
+          "name_in_trip_file": "Washington St at Bowdoin St",
+          "trips": 320
+        },
+        {
+          "station_code": "C32096",
+          "name_in_trip_file": "Knoll St at Centre St",
+          "trips": 313
+        },
+        {
+          "station_code": "C32049",
+          "name_in_trip_file": "Thetford Ave at Norfolk St",
+          "trips": 177
+        },
+        {
+          "station_code": "V32009",
+          "name_in_trip_file": "Pope John High School",
+          "trips": 166
+        },
+        {
+          "station_code": "C32083",
+          "name_in_trip_file": "Washington St at Walsh Playground",
+          "trips": 130
+        },
+        {
+          "station_code": "C32101",
+          "name_in_trip_file": "American Legion Hwy at Hyde Park Ave",
+          "trips": 85
+        },
+        {
+          "station_code": "X32999",
+          "name_in_trip_file": "18 Dorrance Warehouse",
+          "trips": 55
+        },
+        {
+          "station_code": "BCBS01",
+          "name_in_trip_file": "BCBS Hingham",
+          "trips": 2
+        }
+      ],
+      "gbfs_stations_with_no_trip_rows": 11,
+      "gbfs_stations_with_no_trip_rows_list": [
+        {
+          "k": "A320469",
+          "station_name": "100 South Campus Dr",
+          "region_name": "Boston"
+        },
+        {
+          "k": "C602635",
+          "station_name": "Oxford Park",
+          "region_name": "Revere"
+        },
+        {
+          "k": "F32017",
+          "station_name": "490 Boston Ave",
+          "region_name": "Unassigned (no region_id)"
+        },
+        {
+          "k": "M32102",
+          "station_name": "Donnelly Field",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "M32103",
+          "station_name": "Francis Ave at Bryant St",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "M32104",
+          "station_name": "Western Ave at Franklin St",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "M32105",
+          "station_name": "Western Ave at Memorial Dr",
+          "region_name": "Cambridge"
+        },
+        {
+          "k": "S32039",
+          "station_name": "Elm St at Burnside",
+          "region_name": "Somerville"
+        },
+        {
+          "k": "T32012",
+          "station_name": "Salem MBTA - Lower Level",
+          "region_name": "Unassigned (no region_id)"
+        },
+        {
+          "k": "W32013",
+          "station_name": "Watertown High School",
+          "region_name": "Watertown"
+        },
+        {
+          "k": "Z32999",
+          "station_name": "Cummins Highway at Blue Hill Ave T Stop",
+          "region_name": "Boston"
+        }
+      ]
+    },
+    "trips_to_weather": {
+      "trip_rows_matched": 1668078,
+      "trip_rows_without_weather_day": 87,
+      "unmatched_by_trip_date": {
+        "2026-06-30": 87
+      },
+      "unmatched_by_end_date": {
+        "2026-07-01": 87
+      },
+      "weather_days_without_trips": 0,
+      "weather_days": 92
+    },
+    "stations_to_regions": {
+      "stations_matched": 554,
+      "stations_null_region_id": 42,
+      "stations_null_region_id_sample": [
+        "490 Boston Ave",
+        "Auburn St. at Mystic River",
+        "Bridge Street Neck",
+        "Carr Park",
+        "Derby Street",
+        "Essex St at Dalton Parkway",
+        "Flint St. at Bridge St.",
+        "Forest River Park",
+        "Goodhue St at Grove St",
+        "Governors Ave at Lawrence Rd",
+        "Haines Square",
+        "Harris Park",
+        "Hawthorne Boulevard",
+        "Hickey Park",
+        "Hormel Stadium"
+      ],
+      "stations_region_id_not_in_regions": 0,
+      "regions_with_no_stations": [
+        "Unassigned",
+        "Lyft",
+        "Motivate",
+        "8D",
+        "Hingham",
+        "Quincy",
+        "Hingham"
+      ]
+    }
+  },
+  "gold_row_counts": {
+    "trips_enriched": 1668165,
+    "station_day_weather": 53820,
+    "daily_weather_ridership": 92
+  },
+  "docks_in_service": 10279,
+  "table_descriptions": {
+    "trips_enriched": "One row = one Bluebikes trip (unique `ride_id`) from the Q3 2026 trip files, enriched with the GBFS attributes (municipality/region, dock capacity, current station name) of its start and end stations and the Boston Logan weather of the calendar day it started. Left joins keep every trip; the `*_matched` flags show which joins succeeded.",
+    "station_day_weather": "One row = one GBFS station (that had at least one trip in the study period) on one calendar day between 2026-07-01 and 2026-09-30 - including days with zero trips - with that day's departures, arrivals, net flow, per-dock demand metrics (using the station's GBFS capacity) and the day's weather classification. Unique key (`station_id`, `trip_date`).",
+    "daily_weather_ridership": "One row = one calendar day of the study period: system-wide trip counts (every trip that started that day, including dockless starts and stations missing from GBFS), member/casual and bike-type mix, trips per dock in service, and the day's weather. Unique key `trip_date`."
+  }
+}

@@ -1,0 +1,5 @@
+pyspark==3.5.10
+boto3==1.44.23
+psycopg[binary]==3.3.10
+pymongo==4.20.3
+requests==2.34.2
