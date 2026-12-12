@@ -1,51 +1,102 @@
-"""Build the final report slide deck (PPTX + PDF) from the evidence the pipeline generated.
+"""Build the final report deck on the course's slide template, from the evidence the pipeline generated.
 
     python report/build_report.py
 
-Reads   docs/generated/*.json, docs/generated/pipeline_run_timings.csv  (written by the pipeline)
+Reads   report/template/DS4300_Project2_Report_Template.pptx  (the instructor's template, kept unchanged)
+        docs/generated/*.json, docs/generated/pipeline_run_timings.csv, docker-compose.yml
 Writes  report/DS4300_Project2_Bluebikes_ELT.pptx
         report/DS4300_Project2_Bluebikes_ELT.pdf     (when LibreOffice is installed)
         docs/generated/business_answers.md            (answers computed from the query results)
 
-Every number on the slides is read from those files - nothing is typed in by hand - so re-running
-the pipeline and then this script refreshes the deck.
+The template's own slides are filled in place, as its instructions ask: the step labels, slide titles, box
+headings, header band and footer stay; the guidance text in each dashed box is replaced with content and
+the box becomes a solid card; the instructions slide is deleted. A step that needs more room gets an extra
+slide with the same step label, and the appendix opens with a table of contents. Every number is read from
+the evidence files, so re-running the pipeline and then this script refreshes the deck.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import json
+import os
+import re
 import shutil
 import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from lxml import etree
+from PIL import ImageFont
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION, XL_TICK_LABEL_POSITION
-from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.enum.dml import MSO_LINE_DASH_STYLE
+from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
-from pptx.util import Inches, Pt
+from pptx.util import Emu, Inches, Pt
 
 ROOT = Path(__file__).resolve().parent.parent
 GEN = ROOT / "docs" / "generated"
+TEMPLATE = ROOT / "report" / "template" / "DS4300_Project2_Report_Template.pptx"
 OUT = ROOT / "report" / "DS4300_Project2_Bluebikes_ELT.pptx"
 
-AUTHORS = "Oscar Peng"            # edit here (add a teammate if you worked in a pair)
-COURSE = "DS 4300 · Fall 2026 · Project 2"
+AUTHORS = ["Oscar Peng"]          # add your teammate here if you worked in a pair
+REPORT_DATE = "December 14, 2026"
+CONTEXT = "Bike share (Boston)"   # the dataset option's context, as on the template's title slide
+DATASET_PAIR = "1, Bluebikes trip history, Bluebikes GBFS feed (station_information.json)"
+BQ1 = ("How much does wet or extreme weather reduce Bluebikes demand, and which municipalities lose the most "
+       "rides per dock on wet days compared with dry days?")
+BQ2 = ("On good riding days (dry, high of 65–89 °F), which stations are under the most pressure — highest "
+       "turnover per dock and largest net imbalance between departures and arrivals relative to capacity — "
+       "and should be prioritized for rebalancing or dock expansion?")
 
-# ----------------------------------------------------------------------------- design system
-NAVY, BLUE, SKY = RGBColor(0x0B, 0x25, 0x45), RGBColor(0x1F, 0x6F, 0xB2), RGBColor(0xE8, 0xF1, 0xFA)
-TEAL, AMBER, RED = RGBColor(0x1E, 0x8C, 0x7E), RGBColor(0xE0, 0x8E, 0x1B), RGBColor(0xC2, 0x4E, 0x36)
-INK, MUTED, LINE = RGBColor(0x1B, 0x27, 0x33), RGBColor(0x5C, 0x6B, 0x7A), RGBColor(0xD5, 0xDE, 0xE8)
-WHITE, PALE = RGBColor(0xFF, 0xFF, 0xFF), RGBColor(0xF4, 0xF7, 0xFB)
-HEAD, BODY, MONO = "Cambria", "Calibri", "Courier New"
-W, H = 13.333, 7.5
+# ----------------------------------------------------------------------------- the template's palette
+NAVY = RGBColor(0x1F, 0x3A, 0x5F)        # accent 1: slide titles
+STEEL = RGBColor(0x3D, 0x5A, 0x80)       # accent 2: step labels
+RED = RGBColor(0xC6, 0x28, 0x28)         # accent 3
+INK = RGBColor(0x1A, 0x1F, 0x2B)         # accent 4: box headings and body text
+SLATE = RGBColor(0x3A, 0x42, 0x50)       # accent 6
+GRAY = RGBColor(0x5B, 0x64, 0x72)        # theme text colour, used for secondary text
+PALE = RGBColor(0xE3, 0xE7, 0xED)        # accent 5: table headers and diagram boxes
+LINE = RGBColor(0xB5, 0xB9, 0xBD)        # table borders
+CARD_LINE = RGBColor(0xC9, 0xCE, 0xD6)
+WHITE = RGBColor(0xFF, 0xFF, 0xFF)
+SKY = RGBColor(0x9D, 0xB0, 0xC8)         # light tint of accent 2, for a second chart series
+FONT, MONO = "Arial", "Courier New"
+NBSP = "\u00a0"   # a no-break space: the line never wraps there
+L, R, C = PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.CENTER
+
+# One-line purpose of each saved query, and the lines of its SQL quoted on the Step 7 slide. Each excerpt
+# entry names lines that must exist in the saved SQL (matched by substring), so the slide quotes real SQL.
+QUERY_NOTES = {
+    "bq1_ridership_by_precip": ("trips per day by rain category vs. dry days",
+                                [["GROUP BY day_type, precip_category"], ["AS pct_trips_vs_dry"]]),
+    "bq1_ridership_by_temperature": ("trips per dry day by daily-high band",
+                                     [["WHERE precip_category = 'Dry'", "GROUP BY temp_band"], ["AS avg_daily_trips"]]),
+    "bq1_region_weather_sensitivity": ("wet vs. dry departures per dock, by municipality",
+                                       [["GROUP BY region_name, trip_date, precip_category"],
+                                        ["AS pct_change_wet_vs_dry"]]),
+    "bq2_station_turnover_good_days": ("top 15 stations by dock turnover, good days",
+                                       [["WHERE is_good_riding_day"], ["AS turnover_rank"]]),
+    "bq2_rebalancing_hotspots_good_days": ("top 15 net inflow/outflow per dock, good days",
+                                           [["AS net_flow_per_dock"], ["AS imbalance_rank"]]),
+}
+STEP_LABELS = {"pipeline.preflight": "check Floci, credentials, bucket",
+               "pipeline.step2_bootstrap_sources": "bootstrap PostgreSQL + MongoDB",
+               "pipeline.step3_extract_load": "extract sources to S3 bronze",
+               "pipeline.step4_clean": "clean with Spark → Iceberg silver",
+               "pipeline.step5_integrate": "integrate → Iceberg gold",
+               "pipeline.step6_validate": "validate counts, keys, traces",
+               "pipeline.step7_serve": "Glue catalog + Athena saved queries"}
+NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
 
 
-# ----------------------------------------------------------------------------- data loading
+# ----------------------------------------------------------------------------- data loading and formatting
 def load(name: str):
     return json.loads((GEN / name).read_text(encoding="utf-8"))
 
@@ -80,17 +131,160 @@ def short_name(name: str) -> str:
     return name.split(" - ")[0].strip()
 
 
-def street(name: str) -> str:
-    """'Ames St at Main St' -> 'Ames St'; used where a title needs the shortest recognizable label."""
-    return short_name(name).split(" at ")[0].strip()
-
-
 def on_mass_ave(name: str) -> bool:
     low = name.lower()
     return "mass ave" in low or "massachusetts ave" in low
 
 
-NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def and_list(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def size_txt(b: int) -> str:
+    if b >= 1_000_000:
+        return f"{b / 1e6:.1f} MB"
+    return f"{b / 1e3:.0f} KB" if b >= 1_000 else f"{b} B"
+
+
+def condense(line: str) -> str:
+    """Keep a SQL line's indentation but collapse the alignment padding inside it."""
+    body = line.rstrip()
+    indent = len(body) - len(body.lstrip(" "))
+    return " " * indent + re.sub(r" {2,}", " ", body.lstrip(" "))
+
+
+# ----------------------------------------------------------------------------- measuring text
+# Line breaks are estimated from the fonts' real glyph widths (PowerPoint and LibreOffice both set the deck in
+# Arial and Courier New), so text can be placed below text and the build warns when a box would overflow.
+FONT_FILES = {("Arial", False): ("arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf"),
+              ("Arial", True): ("arialbd.ttf", "Arial Bold.ttf", "LiberationSans-Bold.ttf"),
+              ("Courier New", False): ("cour.ttf", "Courier New.ttf", "LiberationMono-Regular.ttf"),
+              ("Courier New", True): ("courbd.ttf", "Courier New Bold.ttf", "LiberationMono-Bold.ttf")}
+FONT_DIRS = (Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts", Path("/Library/Fonts"),
+             Path("/System/Library/Fonts/Supplemental"), Path("/usr/share/fonts/truetype/msttcorefonts"),
+             Path("/usr/share/fonts/truetype/liberation"))
+_FONTS: dict = {}
+WARNINGS: list[str] = []
+CELL_X, CELL_Y = 0.08, 0.03          # table cell margins, inches
+
+
+def _font(name: str, bold: bool):
+    key = ("Courier New" if name == "Courier New" else "Arial", bool(bold))
+    if key not in _FONTS:
+        found = next((d / fn for d in FONT_DIRS for fn in FONT_FILES[key] if (d / fn).exists()), None)
+        _FONTS[key] = ImageFont.truetype(str(found), 100) if found else None
+    return _FONTS[key]
+
+
+def text_w(text: str, size: float, font="Arial", bold=False) -> float:
+    """Width of a run of text in inches (an average glyph width if the font file is not installed)."""
+    fnt = _font(font, bold)
+    if fnt is None:
+        return len(text) * size * (0.6 if font == "Courier New" else 0.55 if bold else 0.5) / 72
+    return fnt.getlength(text) * size / 7200
+
+
+def n_lines(runs, width: float, first: float | None = None) -> int:
+    """Lines a paragraph wraps to in a box `width` inches wide (`first`: the first line's width, if different);
+    runs = [(text, size, font, bold)]. Breaks at spaces, as PowerPoint and LibreOffice do."""
+    text, styles = "", []
+    for t, size, font, bold in runs:
+        text += t
+        styles += [(size, font, bold)] * len(t)
+    if not text:
+        return 1
+    lead = len(text) - len(text.lstrip(" "))          # indentation counts on the first line
+    lines, cap, i = 1, (first if first is not None else width), lead
+    cur = text_w(" " * lead, *styles[0]) if lead else 0.0
+    for word in text[lead:].split(" "):
+        j, w, k = i + len(word), 0.0, i
+        while k < j:                                   # measure the word one style at a time
+            m = k
+            while m < j and styles[m] == styles[k]:
+                m += 1
+            w += text_w(text[k:m], *styles[k])
+            k = m
+        space = text_w(" ", *styles[i - 1]) if i > lead else 0.0
+        if i > lead and cur + space + w > cap:
+            lines, cur, cap = lines + 1, w, width
+        else:
+            cur += space + w
+        while cur > cap:                               # a word longer than the line breaks anywhere
+            lines, cur, cap = lines + 1, cur - cap, width
+        i = j + 1
+    return lines
+
+
+def runs_of(v, size, font="Arial", bold=False) -> list:
+    """A text value (a string, a (text, options) pair or a list of them) as [(text, size, font, bold)]."""
+    out = []
+    for it in (v if isinstance(v, list) else [v]):
+        text, o = it if isinstance(it, tuple) else (str(it), {})
+        out.append((str(text), o.get("size", size), o.get("font", font), o.get("bold", bold)))
+    return out
+
+
+def code_lines(text: str, per: int) -> tuple[int, int]:
+    """Lines a monospace code line wraps to at `per` characters, with wrapped parts indented 4 characters
+    past the line's own indentation; returns (lines, that hanging indent in characters)."""
+    lead = len(text) - len(text.lstrip(" "))
+    hang = min(lead + 4, per // 2)
+    lines, col = 1, lead
+    for k, word in enumerate(text.strip().split(" ")):
+        need = len(word) + (1 if k else 0)
+        if k and col + need > per:
+            lines, col = lines + 1, hang + len(word)
+        else:
+            col += need
+        while col > per:
+            lines, col = lines + 1, hang + col - per
+    return lines, hang
+
+
+def cell_text(v) -> str:
+    return "".join(t if isinstance(t, str) else t[0] for t in v) if isinstance(v, list) else str(v)
+
+
+def row_heights(rows, col_w, size, row_h, fonts=None, bold=False) -> list[float]:
+    """Estimated height of each table row: its tallest cell, and at least row_h."""
+    out = []
+    for row in rows:
+        lines = max(n_lines(runs_of(v, size, fonts[j] if fonts and fonts[j] else "Arial", bold), w - 2 * CELL_X)
+                    for j, (v, w) in enumerate(zip(row, col_w)))
+        out.append(max(row_h, lines * round(size * 1.15, 1) / 72 + 2 * CELL_Y + 0.01))
+    return out
+
+
+def table_height(rows, col_w, size, row_h, fonts=None) -> float:
+    """Estimated height of table rows (the header row is not included)."""
+    return sum(row_heights(rows, col_w, size, row_h, fonts))
+
+
+def pages(rows, col_w, size, row_h, avail, header=None, fonts=None):
+    """Split table rows into chunks whose estimated height, header row included, fits `avail` inches,
+    with the rows spread evenly over the chunks rather than leaving a short last one."""
+    head = row_heights([header], col_w, size, row_h, fonts, bold=True)[0] if header else row_h
+    heights = row_heights(rows, col_w, size, row_h, fonts)
+
+    def split(limit):
+        out, cur, used = [], [], head
+        for row, rh in zip(rows, heights):
+            if cur and used + rh > limit:
+                out.append(cur)
+                cur, used = [], head
+            cur.append(row)
+            used += rh
+        return out + ([cur] if cur else [])
+    chunks = split(avail)
+    if len(chunks) > 1:                                # try an even share per chunk, plus one row of slack
+        even = split(min(avail, head + sum(heights) / len(chunks) + max(heights)))
+        if len(even) == len(chunks):
+            chunks = even
+    return chunks
 
 
 class Data:
@@ -106,6 +300,7 @@ class Data:
         self.queries = {q["name"]: [dict(zip(q["headers"], r)) for r in q["rows"]] for q in self.serve["queries"]}
         self.on_floci = bool(self.serve.get("endpoint"))   # AWS services emulated locally by Floci
         self.bucket = self.bronze["manifests"][0]["s3_prefix"].split("/")[2]   # s3://<bucket>/raw/...
+        self.compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
     @property
     def engine_note(self) -> str:
@@ -116,833 +311,1438 @@ class Data:
         return self.queries[name]
 
 
-# ----------------------------------------------------------------------------- drawing helpers
-class Deck:
-    def __init__(self, data: Data):
-        self.d = data
-        self.prs = Presentation()
-        self.prs.slide_width, self.prs.slide_height = Inches(W), Inches(H)
-        self.blank = self.prs.slide_layouts[6]
-        self.count = 0
-        self.total = 21
+# ----------------------------------------------------------------------------- text, tables, charts
+@dataclass
+class P:
+    """A paragraph. Runs are strings or (text, options) pairs; options: font size bold italic color link."""
+    runs: list
+    bullet: bool = False
+    level: int = 0
+    size: float | None = None
+    color: RGBColor | None = None
+    bold: bool | None = None
+    italic: bool | None = None
+    font: str | None = None
+    before: float | None = None
+    align: PP_ALIGN | None = None
+    line: float | None = None
+    hang: float | None = None          # hanging indent (inches) for the wrapped part of a line
 
-    # ---- primitives
-    def slide(self, dark=False):
-        s = self.prs.slides.add_slide(self.blank)
-        self.count += 1
-        bg = s.background.fill
-        bg.solid()
-        bg.fore_color.rgb = NAVY if dark else WHITE
+
+def para(*runs, **kw) -> P:
+    return P(list(runs), **kw)
+
+
+def bullet(*runs, **kw) -> P:
+    return P(list(runs), bullet=True, **kw)
+
+
+def B(text: str, **o):
+    return (text, {"bold": True, **o})
+
+
+def M(text: str, size: float | None = None, **o):
+    """A monospace run."""
+    return (text, {"font": MONO, **({"size": size} if size else {}), **o})
+
+
+def set_bullet(p, level=0):
+    pPr = p._p.get_or_add_pPr()
+    pPr.set("marL", str(int(Inches(0.17 + 0.2 * level))))
+    pPr.set("indent", str(-int(Inches(0.17))))
+    for tag in ("a:buClrTx", "a:buClr", "a:buSzTx", "a:buSzPct", "a:buFontTx", "a:buFont", "a:buNone",
+                "a:buAutoNum", "a:buChar"):
+        for el in pPr.findall(qn(tag)):
+            pPr.remove(el)
+    anchor = next((el for el in pPr if el.tag in (qn("a:tabLst"), qn("a:defRPr"), qn("a:extLst"))), None)
+    clr = etree.Element(qn("a:buClr"))
+    etree.SubElement(clr, qn("a:srgbClr")).set("val", str(GRAY))
+    size = etree.Element(qn("a:buSzPct"))
+    size.set("val", "100000")
+    font = etree.Element(qn("a:buFont"))
+    font.set("typeface", FONT)
+    char = etree.Element(qn("a:buChar"))
+    char.set("char", "•" if level == 0 else "–")
+    for el in (clr, size, font, char):
+        if anchor is not None:
+            anchor.addprevious(el)
+        else:
+            pPr.append(el)
+
+
+def write_paras(tf, paras, size=12, color=INK, bold=False, italic=False, font=FONT, align=L, line=1.3, before=4):
+    for i, spec in enumerate(paras if isinstance(paras, list) else [paras]):
+        if not isinstance(spec, P):
+            spec = P(spec if isinstance(spec, list) else [spec])
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        psize = spec.size or size
+        p.alignment = spec.align if spec.align is not None else align
+        p.line_spacing = Pt(round(psize * (spec.line or line), 1))
+        if i:
+            p.space_before = Pt(spec.before if spec.before is not None else before)
+        for run in spec.runs:
+            text, o = (run, {}) if isinstance(run, str) else run
+            r = p.add_run()
+            r.text = text
+            fnt = r.font
+            fnt.name = o.get("font", spec.font or font)
+            fnt.size = Pt(o.get("size", psize))
+            fnt.bold = o.get("bold", bold if spec.bold is None else spec.bold)
+            fnt.italic = o.get("italic", italic if spec.italic is None else spec.italic)
+            fnt.color.rgb = o.get("color", spec.color or color)
+            if o.get("link"):
+                r.hyperlink.address = o["link"]
+        if spec.bullet:
+            set_bullet(p, spec.level)
+        elif spec.hang:
+            pPr = p._p.get_or_add_pPr()
+            pPr.set("marL", str(int(Inches(spec.hang))))
+            pPr.set("indent", str(-int(Inches(spec.hang))))
+
+
+def as_paras(paras) -> list[P]:
+    return [s if isinstance(s, P) else P(s if isinstance(s, list) else [s])
+            for s in (paras if isinstance(paras, list) else [paras])]
+
+
+def paras_h(paras, width, size=12, line=1.3, before=4, font=FONT, bold=False, **_) -> float:
+    """Estimated height of paragraphs that write_paras sets with the same options."""
+    total = 0.0
+    for i, spec in enumerate(as_paras(paras)):
+        psize = spec.size or size
+        runs = runs_of(spec.runs, psize, spec.font or font, bold if spec.bold is None else spec.bold)
+        if spec.bullet:                                # every line starts after the bullet's indent
+            lines = n_lines(runs, width - 0.17 - 0.2 * spec.level)
+        else:                                          # a hanging indent shortens only the wrapped lines
+            lines = n_lines(runs, width - (spec.hang or 0.0), first=width)
+        total += lines * round(psize * (spec.line or line), 1) / 72
+        if i:
+            total += (spec.before if spec.before is not None else before) / 72
+    return total
+
+
+def warn(slide, msg: str):
+    title = slide.shapes.title
+    WARNINGS.append(f"[{title.text_frame.text if title is not None else 'title slide'}] {msg}")
+
+
+def add_text(slide, x, y, w, h, paras, anchor=MSO_ANCHOR.TOP, **kw):
+    """A text box with no insets; warns when its paragraphs are estimated not to fit."""
+    box = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+    tf = box.text_frame
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    tf.vertical_anchor = anchor
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    write_paras(tf, paras, **kw)
+    need = paras_h(paras, w, **kw)
+    if need > h + 0.02:
+        first = "".join(r if isinstance(r, str) else r[0] for r in as_paras(paras)[0].runs)
+        warn(slide, f"text needs {need:.2f} in but its box is {h:.2f} in: {first[:48]!r}")
+    return box
+
+
+def style_card(shape):
+    """The template's dashed placeholder box, made a solid card."""
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = WHITE
+    shape.line.color.rgb = CARD_LINE
+    shape.line.width = Pt(0.75)
+    shape.line.dash_style = MSO_LINE_DASH_STYLE.SOLID
+
+
+def add_card(slide, x, y, w, h, heading=None):
+    """A card like the template's boxes; returns its content area (x, y, w, h)."""
+    shp = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(x), Inches(y), Inches(w), Inches(h))
+    shp.adjustments[0] = 0.0136
+    style_card(shp)
+    shp.shadow.inherit = False
+    if heading:
+        add_text(slide, x + 0.22, y + 0.2, w - 0.44, 0.3, heading, size=14, bold=True, line=1.2)
+        return x + 0.22, y + 0.55, w - 0.44, h - 0.69
+    return x + 0.22, y + 0.2, w - 0.44, h - 0.4
+
+
+def add_panel(slide, x, y, w, h, paras, fill=PALE, radius=0.08, inset=0.1, anchor=MSO_ANCHOR.MIDDLE, **kw):
+    shp = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(x), Inches(y), Inches(w), Inches(h))
+    shp.adjustments[0] = radius
+    shp.fill.solid()
+    shp.fill.fore_color.rgb = fill
+    shp.line.fill.background()
+    shp.shadow.inherit = False
+    tf = shp.text_frame
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    tf.vertical_anchor = anchor
+    tf.margin_left = tf.margin_right = Inches(inset)
+    tf.margin_top = tf.margin_bottom = Inches(0.03)
+    write_paras(tf, paras, **kw)
+    return shp
+
+
+def set_cell_border(cell, color=LINE, width=Pt(1)):
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for el in tcPr.findall(qn(tag)):
+            tcPr.remove(el)
+    for idx, tag in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):   # borders come before the cell fill
+        ln = etree.Element(qn(tag), w=str(int(width)), cap="flat", cmpd="sng", algn="ctr")
+        etree.SubElement(etree.SubElement(ln, qn("a:solidFill")), qn("a:srgbClr")).set("val", str(color))
+        etree.SubElement(ln, qn("a:prstDash")).set("val", "solid")
+        tcPr.insert(idx, ln)
+
+
+def add_table(slide, x, y, col_w, header, rows, size=11, row_h=0.3, align=None, fonts=None, bold_col0=False,
+              head_h=None, max_h=None) -> float:
+    """A table styled like the template's: pale header row, white body, thin grey borders, Arial.
+    Returns the table's estimated height (rows grow to fit their text) and warns when it exceeds max_h."""
+    head_h = head_h or row_h
+    gf = slide.shapes.add_table(len(rows) + 1, len(col_w), Inches(x), Inches(y), Inches(sum(col_w)),
+                                Inches(head_h + row_h * len(rows)))
+    tbl = gf.table
+    tblPr = tbl._tbl.tblPr
+    for attr in ("firstRow", "bandRow"):
+        tblPr.attrib.pop(attr, None)
+    style_id = tblPr.find(qn("a:tableStyleId"))
+    if style_id is not None:
+        tblPr.remove(style_id)
+    for j, cw in enumerate(col_w):
+        tbl.columns[j].width = Inches(cw)
+    for i, row in enumerate([header] + rows):
+        tbl.rows[i].height = Inches(head_h if i == 0 else row_h)
+        for j, val in enumerate(row):
+            cell = tbl.cell(i, j)
+            cell.margin_left = cell.margin_right = Inches(CELL_X)
+            cell.margin_top = cell.margin_bottom = Inches(CELL_Y)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = PALE if i == 0 else WHITE
+            set_cell_border(cell)
+            p = cell.text_frame.paragraphs[0]
+            cell.text_frame.word_wrap = True
+            p.alignment = align[j] if align else L
+            p.line_spacing = Pt(round(size * 1.15, 1))
+            for text, o in (val if isinstance(val, list) else [(str(val), {})]):
+                if not text:
+                    continue
+                r = p.add_run()
+                r.text = text
+                fnt = r.font
+                fnt.name = o.get("font", fonts[j] if fonts and fonts[j] else FONT)
+                fnt.size = Pt(o.get("size", size))
+                fnt.bold = o.get("bold", i == 0 or (bold_col0 and j == 0))
+                fnt.italic = o.get("italic", False)
+                fnt.color.rgb = o.get("color", INK)
+            # the end-of-paragraph mark sets an empty cell's line height, which otherwise defaults to 18 pt
+            p._p.get_or_add_endParaRPr().set("sz", str(int(size * 100)))
+            runs = runs_of(val, size, fonts[j] if fonts and fonts[j] else FONT, i == 0 or (bold_col0 and j == 0))
+            wide, word = max(((text_w(wd, sz, fn, bd), wd) for t, sz, fn, bd in runs for wd in re.split(r"[\s-]+", t)
+                              if wd), default=(0.0, ""))
+            if wide > col_w[j] - 2 * CELL_X:
+                warn(slide, f"{word!r} is wider than its {col_w[j]:.2f} in column, so it breaks mid-word")
+    est = (row_heights([header], col_w, size, head_h, fonts, bold=True)[0]
+           + table_height(rows, col_w, size, row_h, fonts))
+    if max_h is not None and est > max_h + 0.02:
+        warn(slide, f"table needs {est:.2f} in but has {max_h:.2f} in: {cell_text(header[0])!r} ...")
+    return est
+
+
+def style_chart(chart, legend=False, num_fmt="#,##0", size=10):
+    chart.font.name = FONT
+    chart.font.size = Pt(size)
+    chart.font.color.rgb = INK
+    chart.has_title = False
+    chart.has_legend = legend
+    if legend:
+        chart.legend.position = XL_LEGEND_POSITION.TOP
+        chart.legend.include_in_layout = False
+        chart.legend.font.size = Pt(size)
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    dl = plot.data_labels
+    dl.number_format, dl.number_format_is_linked = num_fmt, False
+    dl.font.size, dl.font.color.rgb = Pt(size), INK
+    va = chart.value_axis
+    va.has_major_gridlines = True
+    va.major_gridlines.format.line.color.rgb = PALE
+    va.format.line.fill.background()
+    va.tick_labels.font.size, va.tick_labels.font.color.rgb = Pt(size - 1), GRAY
+    va.tick_labels.number_format, va.tick_labels.number_format_is_linked = num_fmt, False
+    ca = chart.category_axis
+    ca.tick_labels.font.size, ca.tick_labels.font.color.rgb = Pt(size), INK
+    ca.format.line.color.rgb = LINE
+    ca.has_major_gridlines = False
+    return plot
+
+
+def hide_value_axis(chart):
+    chart.value_axis.visible = False
+    chart.value_axis.has_major_gridlines = False
+
+
+def color_points(series, colors):
+    """Color bars one by one. Each <c:dPt> also gets invertIfNegative=0: without it LibreOffice draws
+    negative bars as positive ones (absolute values) when it exports the PDF."""
+    for idx, col in enumerate(colors):
+        pt = series.points[idx]
+        pt.format.fill.solid()
+        pt.format.fill.fore_color.rgb = col
+    for dpt in series._element.findall(qn("c:dPt")):
+        if dpt.find(qn("c:invertIfNegative")) is None:
+            inv = etree.Element(qn("c:invertIfNegative"))
+            inv.set("val", "0")
+            dpt.find(qn("c:idx")).addnext(inv)
+
+
+# ----------------------------------------------------------------------------- the template
+class Template:
+    """The instructor's deck: its slides, found by position, and their shapes, found by name."""
+
+    def __init__(self, path: Path):
+        self.prs = Presentation(str(path))
+        self.slides = list(self.prs.slides)
+
+    def __getitem__(self, i):
+        return self.slides[i]
+
+    @staticmethod
+    def shape(slide, name):
+        for shp in slide.shapes:
+            if shp.name == name:
+                return shp
+        raise KeyError(f"shape {name!r} is not on the slide: has the template changed?")
+
+    @staticmethod
+    def remove(*shapes):
+        for shp in shapes:
+            shp._element.getparent().remove(shp._element)
+
+    @staticmethod
+    def geom(shp):
+        return tuple(Emu(v or 0).inches for v in (shp.left, shp.top, shp.width, shp.height))
+
+    @staticmethod
+    def move(shp, x=None, y=None, w=None, h=None):
+        if x is not None:
+            shp.left = Inches(x)
+        if y is not None:
+            shp.top = Inches(y)
+        if w is not None:
+            shp.width = Inches(w)
+        if h is not None:
+            shp.height = Inches(h)
+
+    @classmethod
+    def area(cls, box, top=0.52, bottom=0.14, side=0.22):
+        """Content area of a template box, below its heading."""
+        x, y, w, h = cls.geom(box)
+        return x + side, y + top, w - 2 * side, h - top - bottom
+
+    @staticmethod
+    def set_text(shp, text):
+        """Replace a template text shape's text, keeping the formatting of its first run."""
+        tf = shp.text_frame
+        first = tf.paragraphs[0]
+        for p in tf.paragraphs[1:]:
+            p._p.getparent().remove(p._p)
+        if first.runs:
+            first.runs[0].text = text
+            for r in first.runs[1:]:
+                r._r.getparent().remove(r._r)
+            return
+        r = first.add_run()               # an empty template line: format the run like its end-of-line mark
+        r.text = text
+        end = first._p.find(qn("a:endParaRPr"))
+        if end is not None:
+            rPr = r._r.get_or_add_rPr()
+            for k, v in end.attrib.items():
+                rPr.set(k, v)
+            for child in end:
+                rPr.append(copy.deepcopy(child))
+
+    def role(self, shp):
+        """Which part of the slide frame a shape is: band, label, title, footer, page (or None)."""
+        x, y, w, h = self.geom(shp)
+        if shp.is_placeholder and shp.placeholder_format.type in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE):
+            return "title"
+        if y < 0.05 and w > 13 and h < 1.6:
+            return "band"
+        if shp.has_text_frame and abs(y - 0.39) < 0.06:
+            return "label"
+        if shp.has_text_frame and abs(y - 6.86) < 0.06:
+            return "page" if shp.text_frame.text.strip().isdigit() else "footer"
+        return None
+
+    def find(self, slide, role):
+        return next((shp for shp in slide.shapes if self.role(shp) == role), None)
+
+    def clone_frame(self, src, label, title):
+        """A new slide with src's header band, step label, title and footer, and an empty body."""
+        new = self.prs.slides.add_slide(src.slide_layout)
+        for shp in list(new.shapes):
+            self.remove(shp)
+        bg = src._element.cSld.find(qn("p:bg"))
+        if bg is not None:
+            new._element.cSld.insert(0, copy.deepcopy(bg))
+        for shp in src.shapes:
+            if self.role(shp):
+                new.shapes._spTree.append(copy.deepcopy(shp._element))
+        self.set_text(self.find(new, "label"), label)
+        self.set_text(self.find(new, "title"), title)
+        return new
+
+    def delete(self, slide):
+        ids = self.prs.slides._sldIdLst
+        for sld in list(ids):
+            if self.prs.part.related_part(sld.rId) is slide.part:
+                rid = sld.rId
+                ids.remove(sld)
+                self.prs.part.drop_rel(rid)
+                return
+        raise ValueError("slide is not in the deck")
+
+    def reorder(self, slides):
+        ids = self.prs.slides._sldIdLst
+        by_part = {self.prs.part.related_part(sld.rId): sld for sld in ids}
+        wanted = [by_part[s.part] for s in slides]
+        if len(wanted) != len(ids) or len(set(map(id, wanted))) != len(wanted):
+            raise ValueError("the new order must list every slide exactly once")
+        for sld in list(ids):
+            ids.remove(sld)
+        for sld in wanted:
+            ids.append(sld)
+
+    def renumber(self):
+        for i, slide in enumerate(self.prs.slides, 1):
+            page = self.find(slide, "page")
+            if page is not None:
+                self.set_text(page, str(i))
+
+    def finish(self, title, subject):
+        """Drop the template's editing history and preview image, and describe the report."""
+        part = self.prs.part
+        for rid, rel in list(part.rels.items()):
+            if rel.reltype.rsplit("/", 1)[-1] in ("changesInfo", "revisionInfo"):
+                part.drop_rel(rid)
+        pkg_rels = getattr(part.package, "_rels", None)
+        if pkg_rels is not None:
+            for rid, rel in list(pkg_rels.items()):
+                if rel.reltype.endswith("/thumbnail"):
+                    pkg_rels.pop(rid)
+        cp = self.prs.core_properties
+        cp.title, cp.subject = title, subject
+        cp.author = cp.last_modified_by = ", ".join(AUTHORS)
+        cp.revision = 1
+        cp.modified = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+# ----------------------------------------------------------------------------- the report
+class Report:
+    def __init__(self, d: Data):
+        self.d = d
+        self.T = Template(TEMPLATE)
+        q = d.query
+        self.precip = {(r["day_type"], r["precip_category"]): r for r in q("bq1_ridership_by_precip")}
+        self.temp = q("bq1_ridership_by_temperature")
+        self.region = q("bq1_region_weather_sensitivity")
+        self.turnover = q("bq2_station_turnover_good_days")
+        self.hotspots = q("bq2_rebalancing_hotspots_good_days")
+        self.wk_heavy, self.we_heavy = self.precip[("Weekday", "Heavy rain")], self.precip[("Weekend/Holiday", "Heavy rain")]
+        self.wk_light, self.we_light = self.precip[("Weekday", "Light rain")], self.precip[("Weekend/Holiday", "Light rain")]
+        named = [r for r in self.region if not r["region_name"].startswith("Unassigned")]
+        by_pct = sorted(named, key=lambda r: f(r["pct_change_wet_vs_dry"]))
+        self.most3, self.least = by_pct[:3], by_pct[-1]
+        self.by_loss = sorted(named, key=lambda r: -f(r["departures_lost_per_wet_day"]))
+        self.top_turn = self.turnover[0]
+        self.lo_turn = f(self.turnover[-1]["turnover_per_dock_good_days"])
+        self.hi_turn = f(self.top_turn["turnover_per_dock_good_days"])
+        lead = 0                                     # how many top-turnover stations in a row are on Mass Ave
+        for r in self.turnover:
+            if not on_mass_ave(r["station_name"]):
+                break
+            lead += 1
+        self.mass_txt = f"; the top {NUMBER_WORDS.get(lead, lead)} all sit on Mass Ave" if lead >= 3 else ""
+        self.fills = sorted((r for r in self.hotspots if f(r["avg_daily_net_flow"]) > 0), key=lambda r: -f(r["avg_daily_net_flow"]))
+        self.empties = sorted((r for r in self.hotspots if f(r["avg_daily_net_flow"]) < 0), key=lambda r: f(r["avg_daily_net_flow"]))
+        self.top_fill = max(self.hotspots, key=lambda r: f(r["avg_daily_net_flow"]))
+        self.top_empty = min(self.hotspots, key=lambda r: f(r["avg_daily_net_flow"]))
+        ds = d.baseline["datasets"]
+        self.trips = ds["bluebikes_trips"]["count"]
+        self.n_st = ds["gbfs_station_information"]["count"]
+        self.n_days = ds["noaa_daily_weather"]["count"]
+        self.checks = d.valid["key_checks"] + d.valid["reconciliation"]
+        self.passed = sum(1 for c_ in self.checks if c_["result"] == "PASS")
+        self.j = d.integ["joins"]
+        self.gold = d.integ["gold_row_counts"]
+        self.tc, self.sc = d.clean["bluebikes_trips"], d.clean["gbfs_station_information"]
+        self.run_secs = sum(int(r["seconds"]) for r in d.timings)
+        self.trip_bytes = sum(dl["bytes"] for dl in d.baseline["downloads"] if "tripdata" in dl["file"])
+        self.nq = len(d.serve["queries"])
+        self.nq_word = NUMBER_WORDS.get(self.nq, str(self.nq))
+
+    # ---- helpers
+    def box(self, s, box_name, head_name=None, *, x=None, y=None, w=None, h=None, heading=None):
+        """Restyle and resize a template box (its heading follows it); return its content area."""
+        T = self.T
+        bx = T.shape(s, box_name)
+        ox, oy, _, _ = T.geom(bx)
+        T.move(bx, x, y, w, h)
+        style_card(bx)
+        if head_name:
+            hd = T.shape(s, head_name)
+            hx, hy, _, _ = T.geom(hd)
+            T.move(hd, hx + ((x - ox) if x is not None else 0), hy + ((y - oy) if y is not None else 0))
+            if heading:
+                T.set_text(hd, heading)
+        return T.area(bx)
+
+    def drop(self, s, *names):
+        self.T.remove(*(self.T.shape(s, nm) for nm in names))
+
+    @staticmethod
+    def stats(s, x, y, w, items, big=26, label_size=11) -> float:
+        """Big numbers side by side, each with a label under it; returns the height used."""
+        gap = 0.25
+        cw = (w - gap * (len(items) - 1)) / len(items)
+        top = big / 72 * 1.15
+        lab_h = max(paras_h(label, cw, size=label_size, line=1.2) for _, label in items)
+        for i, (num, label) in enumerate(items):
+            cx = x + i * (cw + gap)
+            add_text(s, cx, y, cw, big / 72 * 1.2, num, size=big, bold=True, color=NAVY, line=1.05)
+            add_text(s, cx, y + top, cw, lab_h + 0.02, label, size=label_size, color=GRAY, line=1.2)
+        return top + lab_h
+
+    @staticmethod
+    def chip(s, x, y, w, h, text, fill):
+        return add_panel(s, x, y, w, h, para(text), fill=fill, radius=0.3, inset=0, size=10, bold=True,
+                         color=WHITE, align=C, line=1.0)
+
+    def excerpt(self, q) -> list[str]:
+        lines = [condense(ln).strip() for ln in q["sql"].splitlines()]
+        out = []
+        for needles in QUERY_NOTES[q["name"]][1]:
+            found = []
+            for needle in needles:
+                match = next((ln for ln in lines if needle in ln), None)
+                if match is None:
+                    raise ValueError(f"excerpt line {needle!r} not found in saved query {q['name']}")
+                found.append(match.rstrip(","))
+            out.append("  ".join(found))
+        return out
+
+    @staticmethod
+    def elide(line: str, limit: int) -> str:
+        """Shorten a SQL line to `limit` characters, keeping its AS alias: 'ROUND(... / … AS name'."""
+        if len(line) <= limit:
+            return line
+        cut = line.rfind(" AS ")
+        tail = line[cut:] if cut > 0 and len(line) - cut < limit // 2 else ""
+        head = line[:limit - len(tail) - 2]
+        head = head[:head.rfind(" ")] if " " in head else head
+        return f"{head} …{tail}"
+
+    # ---- 1 title
+    def title(self, s):
+        T = self.T
+        T.set_text(T.shape(s, "Text 1"), CONTEXT)
+        T.set_text(T.shape(s, "Text 2"), f"Dataset pair: {DATASET_PAIR}")
+        T.set_text(T.shape(s, "Text 3"), f"{'Authors' if len(AUTHORS) > 1 else 'Author'}: {and_list(AUTHORS)}")
+        T.set_text(T.shape(s, "Text 4"), f"Date: {REPORT_DATE}")
+        T.set_text(T.shape(s, "Text 7"), "Not used. The pipeline downloads the public trip data itself (see Setup).")
         return s
 
-    def text(self, s, x, y, w, h, paras, size=14, color=INK, bold=False, font=BODY, align=PP_ALIGN.LEFT,
-             anchor=MSO_ANCHOR.TOP, bullets=False, space_after=4, italic=False, name=None):
-        """paras: str | list[str | list[(text, opts)]]"""
-        box = s.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
-        if name:
-            box.name = name
-        tf = box.text_frame
-        tf.word_wrap = True
-        tf.vertical_anchor = anchor
-        tf.margin_left = tf.margin_right = Inches(0.04)
-        tf.margin_top = tf.margin_bottom = Inches(0.02)
-        for i, para in enumerate(paras if isinstance(paras, list) else [paras]):
-            p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-            p.alignment = align
-            p.space_after = Pt(space_after)
-            runs = para if isinstance(para, list) else [(para, {})]
-            for txt, opts in runs:
-                r = p.add_run()
-                r.text = txt
-                r.font.name = opts.get("font", font)
-                r.font.size = Pt(opts.get("size", size))
-                r.font.bold = opts.get("bold", bold)
-                r.font.italic = opts.get("italic", italic)
-                r.font.color.rgb = opts.get("color", color)
-            if bullets:
-                self._bullet(p)
-        return box
+    # ---- 2 executive summary
+    def summary(self, s):
+        a1 = self.box(s, "Shape 3", "Text 4", h=3.2, heading="Business question 1 · Weather sensitivity")
+        a2 = self.box(s, "Shape 6", "Text 7", h=3.2, heading="Business question 2 · Peak-day station pressure")
+        a3 = self.box(s, "Shape 9", "Text 10", y=5.03, h=1.35)
+        self.drop(s, "Text 5", "Text 8", "Text 11")
+        m3, tf_, te_ = self.most3, self.top_fill, self.top_empty
+        blocks = [
+            (a1, [(pct(self.wk_heavy["pct_trips_vs_dry"]), "weekday trips on heavy-rain days vs. dry weekdays"),
+                  (pct(self.we_heavy["pct_trips_vs_dry"]), "weekend and holiday trips on heavy-rain days vs. dry ones")],
+             [f"Light rain barely moves weekday demand ({pct(self.wk_light['pct_trips_vs_dry'])}); weekend demand falls "
+              f"{pct(self.we_light['pct_trips_vs_dry'])[1:]}",
+              f"Per dock, {and_list([r['region_name'] for r in m3])} lose the most on wet days "
+              f"({pct(m3[0]['pct_change_wet_vs_dry'])} to {pct(m3[-1]['pct_change_wet_vs_dry'])}); "
+              f"{self.least['region_name']} loses the least ({pct(self.least['pct_change_wet_vs_dry'])})"]),
+            (a2, [(f"{self.hi_turn:.1f}×", f"daily dock turnover at {short_name(self.top_turn['station_name'])} "
+                                           "on good riding days"),
+                  (signed(tf_["avg_daily_net_flow"]), f"bikes a day piling up at {short_name(tf_['station_name'])} "
+                                                       "on good days")],
+             [f"The busiest docks turn over {self.lo_turn:.0f}–{self.hi_turn:.0f}× a day on good riding days{self.mass_txt}",
+              f"{short_name(tf_['station_name'])} gains {f(tf_['avg_daily_net_flow']):.0f} bikes a day and "
+              f"{short_name(te_['station_name'])} loses {abs(f(te_['avg_daily_net_flow'])):.0f}: the first stops "
+              "for rebalancing crews"]),
+        ]
+        for (x, y, w, h), items, lines in blocks:
+            top = 0.02 + self.stats(s, x, y + 0.02, w, items) + 0.18
+            add_text(s, x, y + top, w, h - top, [bullet(t) for t in lines], size=12, before=6)
+        add_text(s, *a3, [
+            "One docker compose up bootstraps PostgreSQL (trips) and MongoDB (GBFS stations, NOAA weather), copies each "
+            "dataset untouched to S3, cleans and joins them with Spark into Apache Iceberg tables registered in the Glue "
+            f"Data Catalog, and answers both questions with {self.nq_word} saved Athena queries. S3, Glue and Athena run "
+            f"on Floci, the class's local AWS emulator; {self.passed} of {len(self.checks)} validation checks pass."],
+            size=12)
+        return s
 
-    @staticmethod
-    def _bullet(p, indent=0.22):
-        pPr = p._p.get_or_add_pPr()
-        pPr.set("marL", str(int(Inches(indent))))
-        pPr.set("indent", str(-int(Inches(indent))))
-        bu_font = etree.SubElement(pPr, qn("a:buFont"))
-        bu_font.set("typeface", "Arial")
-        bu_char = etree.SubElement(pPr, qn("a:buChar"))
-        bu_char.set("char", "•")
+    # ---- 3 step 1: datasets and business questions
+    def plan(self, s):
+        a1 = self.box(s, "Shape 3", "Text 4")
+        x, y, w, h = self.box(s, "Shape 6", "Text 7")
+        self.drop(s, "Text 5", "Text 8")
+        noaa_url = next(dl["url"] for dl in self.d.baseline["downloads"] if dl["file"].startswith("noaa"))
+        add_text(s, *a1, [
+            para(B("Dataset pair: option 1, Bike share (Boston)", color=NAVY)),
+            bullet(B("Bluebikes trip history: "), f"Q3 2026 monthly CSVs, {self.trips:,} trips"),
+            bullet(B("GBFS station_information.json: "), f"{self.n_st} stations, plus system_regions.json for "
+                                                         "municipality names"),
+            para(B("Third dataset: NOAA GHCN-Daily daily summaries", color=NAVY), before=10),
+            bullet(B("Source: "), "NOAA NCEI Access Data Service"),
+            bullet(B("Station: "), f"Boston Logan Airport (USW00014739), {self.n_days} days"),
+            bullet(B("Link: "), ("ncei.noaa.gov/access/services/data/v1", {"link": noaa_url, "color": STEEL})),
+            para(B("Join keys", color=NAVY), before=10),
+            bullet(B("NOAA ↔ trips: "), "DATE = the trip's start date (trip_date)"),
+            bullet(B("Trips ↔ GBFS: "), "start/end_station_id = short_name, trimmed and upper-cased"),
+            bullet(B("GBFS ↔ regions: "), "region_id (gives the municipality)"),
+        ], size=12, before=4)
+        needs = {
+            "BQ1": [("Trips", "departures per station and day, member vs. casual"),
+                    ("GBFS", "dock capacity and municipality of each station"),
+                    ("NOAA", "dry, light-rain and heavy-rain days; temperature bands")],
+            "BQ2": [("Trips", "departures and arrivals per station and day"),
+                    ("GBFS", "capacity for per-dock metrics, station name, municipality"),
+                    ("NOAA", "picks out the good riding days (dry, high 65–89 °F)")],
+        }
+        cy = y
+        for key, head, text in (("BQ1", "BQ1 · Weather sensitivity", BQ1), ("BQ2", "BQ2 · Peak-day station pressure", BQ2)):
+            add_text(s, x, cy, w, 0.24, head, size=13, bold=True, color=NAVY, line=1.2)
+            qh = paras_h(para(text, italic=True), w, size=11.5, line=1.25)
+            add_text(s, x, cy + 0.28, w, qh, text, size=11.5, italic=True, color=SLATE, line=1.25)
+            ry = cy + 0.28 + qh + 0.1
+            for i, (tag, what) in enumerate(needs[key]):
+                self.chip(s, x, ry + i * 0.29, 0.7, 0.23, tag, [NAVY, STEEL, SLATE][i])
+                add_text(s, x + 0.82, ry + i * 0.29, w - 0.82, 0.23, what, size=11, anchor=MSO_ANCHOR.MIDDLE, line=1.15)
+            cy = ry + 2 * 0.29 + 0.23 + 0.22
+        if cy - 0.22 > y + h + 0.02:
+            warn(s, f"business questions need {cy - 0.22 - y:.2f} in but the box has {h:.2f} in")
+        return s
 
-    def box(self, s, x, y, w, h, fill=SKY, line=None, shape=MSO_SHAPE.ROUNDED_RECTANGLE, radius=0.06):
-        shp = s.shapes.add_shape(shape, Inches(x), Inches(y), Inches(w), Inches(h))
-        shp.fill.solid()
-        shp.fill.fore_color.rgb = fill
-        if line is None:
-            shp.line.fill.background()
+    # ---- 4 step 1: architecture
+    def architecture(self, s):
+        T = self.T
+        style_card(T.shape(s, "Shape 3"))
+        T.set_text(T.shape(s, "Text 5"), "Everything runs in Docker Compose on one machine. Floci, the class's local "
+                                         "AWS emulator, serves S3, Glue, Athena and STS on port 4566.")
+        cat = self.d.serve["catalog"]
+        silver = sum(1 for t in cat if t["database"].endswith("silver"))
+        gold = sum(1 for t in cat if t["database"].endswith("gold"))
+        stages = [
+            ("Text 6", "Source systems", "PostgreSQL · MongoDB", "Step 2 · bootstrap", "postgres · mongo",
+             "Trips in PostgreSQL 16; GBFS and NOAA in MongoDB 7, loaded from data/downloads"),
+            ("Text 7", "S3 raw/ (Bronze)", "Floci S3", "Step 3 · extract, load", "floci",
+             "raw/<dataset>/<date>/: gzip CSV, JSON Lines and a manifest"),
+            ("Text 8", "Spark cleaning", "PySpark 3.5", "Steps 4–5 · transform", "pipeline",
+             "Types, flattens, normalizes keys, removes duplicates, joins"),
+            ("Text 9", "Iceberg tables (clean and curated)", "Apache Iceberg 1.10", "Steps 4–5 · write",
+             "floci (S3 warehouse)", f"{silver} silver and {gold} gold tables, registered in the Glue catalog"),
+            ("Text 10", "Glue and Athena", "Floci Glue · Athena", "Step 7 · serve", "floci · floci-duck",
+             f"{self.nq_word.capitalize()} saved queries; Floci runs the SQL in DuckDB"),
+        ]
+        dy = -0.5
+        for name, head, tool, step, containers, detail in stages:
+            shp = T.shape(s, name)
+            x, y, w, h = T.geom(shp)
+            T.move(shp, y=y + dy)
+            shp.text_frame.clear()
+            write_paras(shp.text_frame, [para(head, bold=True, color=NAVY, size=12), para(tool, size=10, before=3)],
+                        align=C, line=1.2)
+            add_text(s, x - 0.1, y + dy - 0.32, w + 0.2, 0.25, step, size=10.5, bold=True, color=STEEL, align=C, line=1.2)
+            add_text(s, x - 0.1, y + dy + h + 0.08, w + 0.2, 0.22, containers, size=9.5, font=MONO, color=SLATE,
+                     align=C, line=1.2)
+            add_text(s, x - 0.05, y + dy + h + 0.34, w + 0.1, 0.9, detail, size=10.5, align=C, line=1.25)
+        for i in range(4):
+            img = T.shape(s, f"Image {i}")
+            T.move(img, y=T.geom(img)[1] + dy)
+        add_panel(s, 1.12, 5.6, 11.09, 0.64, para(
+            B("docker compose up: "), "postgres, mongo, floci and floci-duck start and pass their health checks; then the "
+            "one-shot ", M("pipeline"), " container runs ", M("run_pipeline.sh"), ", Steps 2 → 7, and Step 6 checks counts, "
+            "keys and record traces across every layer."), size=11, line=1.25, inset=0.15)
+        return s
+
+    # ---- 5 setup
+    def setup(self, s):
+        a1 = self.box(s, "Shape 3", "Text 4", h=4.7)
+        x, y, w, h = self.box(s, "Shape 6", "Text 7", h=4.7)
+        self.drop(s, "Text 5", "Text 8", "Text 9")
+        ax, ay, aw, ah = a1
+        add_text(s, ax, ay, aw, 0.3, "Not used.", size=16, bold=True, color=NAVY, line=1.1)
+        add_text(s, ax, ay + 0.36, aw, 0.22, "No shared data folder, and nothing to download by hand.", size=12, line=1.2)
+        rows = [[dl["file"], size_txt(dl["bytes"]), "Step 2 downloads it" if "tripdata" in dl["file"] else "in the repo"]
+                for dl in self.d.baseline["downloads"]]
+        ty = ay + 0.7
+        ty += add_table(s, ax, ty, [3.02, 0.76, 1.46], ["File in data/downloads/", "Size", "How it gets there"], rows,
+                        size=10, row_h=0.26, align=[L, R, L]) + 0.16
+        add_text(s, ax, ty, aw, ay + ah - ty, [
+            para(B("Trip files: "), "fetched once from the public Bluebikes bucket (s3.amazonaws.com/hubway-data), then "
+                                    "cached; git ignores them."),
+            para(B("GBFS and NOAA: "), "small snapshots committed to the repo, so their APIs are not called again.",
+                 before=5)], size=11.5, line=1.25)
+        mins, secs = divmod(self.run_secs, 60)
+        before_run = [
+            para(B("Before you run")),
+            bullet("Docker Desktop with about 8 GB of memory for Docker, and internet for the first run"),
+            bullet("No API keys, AWS account or .env file: Floci's dummy credentials are in docker-compose.yml")]
+        bh = paras_h(before_run, w, size=11.5, before=3)
+        add_text(s, x, y, w, bh, before_run, size=11.5, before=3)
+        cy = y + bh + 0.12
+        add_text(s, x, cy, w, 0.2, B("Command"), size=11.5, line=1.2)
+        add_panel(s, x, cy + 0.25, w, 0.34, para(M("docker compose up --build --exit-code-from pipeline", 11)),
+                  inset=0.12, line=1.1)
+        cy += 0.25 + 0.34 + 0.14
+        add_text(s, x, cy, w, y + h - cy, [
+            para(B("Run time")),
+            bullet(f"{mins} min {secs} s of pipeline steps in the recorded run; the first run also pulls images, builds "
+                   f"the pipeline image and downloads ≈{self.trip_bytes / 1e6:.0f} MB of trip files"),
+            para(B("The whole pipeline, nothing by hand"), before=7),
+            bullet("Starts PostgreSQL, MongoDB, Floci and its DuckDB sidecar, waits for their health checks, then sets up "
+                   f"both source systems and runs Steps 2 to 7; exit code 0 means all {len(self.checks)} checks passed"),
+            para(("Containers and step times: Appendix D", {"italic": True, "color": GRAY}), before=6),
+        ], size=11.5, before=3)
+        return s
+
+    # ---- 6 step 2: source systems
+    def sources(self, s):
+        ds = self.d.baseline["datasets"]
+        why = {
+            "bluebikes_trips": "Fixed 13-column tabular CSV fits a typed relational table; COPY … HEADER MATCH rejects "
+                               "a file whose header drifts",
+            "gbfs_station_information": "Nested JSON (objects and arrays) is stored exactly as published, one document "
+                                        "per station",
+            "gbfs_system_regions": "Small JSON feed that names each region_id; kept next to the station feed",
+            "noaa_daily_weather": "JSON from the NOAA API; flag fields appear only on days they occur, which a document "
+                                  "store keeps as-is",
+        }
+        labels = {"bluebikes_trips": ("Bluebikes trips (Q3 2026)", "rows"),
+                  "gbfs_station_information": ("GBFS station_information", "documents"),
+                  "gbfs_system_regions": ("GBFS system_regions (lookup)", "documents"),
+                  "noaa_daily_weather": ("NOAA daily weather (third dataset)", "documents")}
+        rows = []
+        for key, v in ds.items():
+            system = re.match(r"(\w+) (\d+)", v["source_system"])
+            obj = v["object"].split(".", 1)[-1] if system.group(1) == "PostgreSQL" else v["object"]
+            label, unit = labels.get(key, (key, "rows"))
+            rows.append([label, [(f"{system.group(1)} {system.group(2)} · ", {}), (obj, {"font": MONO, "size": 9.5})],
+                         why.get(key, ""), f"{v['count']:,} {unit}"])
+        col_w, header = [2.4, 2.65, 4.7, 1.35], ["Dataset", "Source system", "Why this system", "Baseline count"]
+        table_h = row_heights([header], col_w, 10.5, 0.3, bold=True)[0] + table_height(rows, col_w, 10.5, 0.3)
+        top_h = 0.52 + 0.01 + table_h + 0.16           # the box grows to fit the table
+        x, y, w, h = self.box(s, "Shape 3", "Text 4", h=top_h)
+        notes_y = 1.68 + top_h + 0.15
+        a2 = self.box(s, "Shape 5", "Text 6", y=notes_y, h=6.38 - notes_y)
+        self.drop(s, "Table 0", "Text 7")
+        add_table(s, x, y + 0.01, col_w, header, rows, size=10.5, row_h=0.3, align=[L, L, L, R], max_h=h)
+        pf = ds["bluebikes_trips"]["per_file"]
+        month = {p["file"]: datetime.strptime(p["file"][:6], "%Y%m").strftime("%B") for p in pf}
+        plain = [month[p["file"]] for p in pf if p["file"].endswith(".csv")]
+        feed = ds["gbfs_station_information"]["details"]["feed_last_updated_utc"][:10]
+        add_text(s, *a2, [bullet(t) for t in (
+            "Trips arrive as three monthly files: " + ", ".join(f"{month[p['file']]} {p['rows_loaded']:,}" for p in pf)
+            + " rows" + (f"; Bluebikes published {and_list(plain)} as a plain CSV and the other months zipped" if plain else ""),
+            "Nothing was skipped: every row and document is loaded, and values stay as published until Spark types them",
+            f"The GBFS feed is a snapshot from {feed} while the trips are from Q3, so some summer-only stations are "
+            "missing from it (counted in Step 5)",
+            "Downloads are cached in data/downloads, so re-runs reload the databases without requesting the sources again",
+        )], size=11.5, before=4)
+        return s
+
+    # ---- 7 step 3: bronze
+    def bronze(self, s):
+        a1 = self.box(s, "Shape 3", "Text 4", h=2.45)
+        a2 = self.box(s, "Shape 6", "Text 7", h=2.45)
+        a3 = self.box(s, "Shape 9", "Text 10", y=4.28, h=2.1)
+        a4 = self.box(s, "Shape 12", "Text 13", y=4.28, h=2.1)
+        self.drop(s, "Text 5", "Text 8", "Text 11", "Text 14")
+        man = self.d.bronze["manifests"]
+        add_text(s, *a1, [
+            para(M("pipeline/step3_extract_load.py", 10.5), " (Python and boto3) copies each source to S3 unchanged:"),
+            bullet(B("PostgreSQL: "), M("COPY (SELECT * FROM public.trips) TO STDOUT", 10), " → gzip CSV"),
+            bullet(B("MongoDB: "), "pymongo find() writes each document as is, one per line"),
+            bullet(B("Reruns: "), "part of every docker compose up (right); alone: ",
+                   M("python -m pipeline.step3_extract_load", 10), " in the pipeline container"),
+        ], size=11.5, before=4)
+        x, y, w, h = a2
+        load_date = self.d.bronze["load_date"]
+        rows = [[(m["dataset"] + "/", {"font": MONO, "size": 10}), (m["files"][0]["file_name"], {"font": MONO, "size": 10})]
+                for m in man]
+        th = add_table(s, x, y, [2.6, 2.64], [[(f"raw/<dataset>/{load_date}/", {"font": MONO})],
+                       "Data file (+ _manifest.json)"], [[[c_] for c_ in row] for row in rows], size=10, row_h=0.25,
+                       max_h=h)
+        add_text(s, x, y + th + 0.1, w, h - th - 0.1,
+                 [para("Bucket ", M(f"s3://{self.d.bucket}", 10.5), " on Floci. Gzip CSV keeps the table as exported; "
+                       "JSON Lines keeps each document whole, nested fields included.")], size=11, line=1.25)
+        x, y, w, h = a3
+        add_text(s, x, y, 2.05, h, [
+            para(B("_manifest.json per load")), bullet("source system and object"), bullet("extract query"),
+            bullet("start and finish (UTC)"), bullet("files, S3 keys, bytes, MD5"), bullet("rows at each stage"),
+            para(("Full manifests: Appendix A", {"italic": True, "color": GRAY}), before=3)], size=11, before=0, line=1.2)
+        short = {"bluebikes_trips": "trips", "gbfs_station_information": "stations", "gbfs_system_regions": "regions",
+                 "noaa_daily_weather": "weather"}
+        rows = [[short.get(m["dataset"], m["dataset"]), f"{m['row_count_step2_baseline']:,}", f"{m['row_count_in_s3']:,}",
+                 "yes" if m["counts_match_baseline"] else "NO"] for m in man]
+        add_table(s, x + 2.15, y, [0.75, 0.87, 0.87, 0.6], ["Dataset", "Step 2", "In S3", "Match"], rows, size=10.5,
+                  row_h=0.25, align=[L, R, R, C], max_h=h)
+        replaced = [m["objects_replaced_in_prefix"] for m in man]
+        in_prefix = list(self.d.bronze["objects_in_prefix"].values())
+        if any(replaced) and len(set(replaced)) == 1 and len(set(in_prefix)) == 1:
+            evidence = (f"Evidence: the recorded run was a same-day re-run; each of the {len(replaced)} prefixes had its "
+                        f"{replaced[0]} objects replaced and still holds exactly {in_prefix[0]}")
+        elif any(replaced):
+            evidence = (f"Evidence: {sum(replaced)} existing objects replaced; objects per prefix now: "
+                        + ", ".join(map(str, in_prefix)))
         else:
-            shp.line.color.rgb = line
-            shp.line.width = Pt(1)
-        if shape == MSO_SHAPE.ROUNDED_RECTANGLE:
-            shp.adjustments[0] = radius
-        shp.shadow.inherit = False
-        return shp
+            evidence = "First load of the day: nothing to replace; a second run replaces each prefix's files"
+        add_text(s, *a4, [
+            bullet("Step 3 first deletes today's prefix raw/<dataset>/<date_loaded>/, then writes fixed file names, so a "
+                   "same-day rerun replaces the files instead of adding copies"),
+            bullet(evidence),
+            bullet("Later layers do the same: Iceberg tables are created or replaced, saved queries updated in place")],
+            size=11, before=4, line=1.25)
+        return s
 
-    def circle(self, s, x, y, d, label, fill=NAVY, color=WHITE, size=16):
-        c = self.box(s, x, y, d, d, fill=fill, shape=MSO_SHAPE.OVAL)
-        tf = c.text_frame
-        tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
-        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-        p = tf.paragraphs[0]
-        p.alignment = PP_ALIGN.CENTER
-        r = p.add_run()
-        r.text = label
-        r.font.size, r.font.bold, r.font.color.rgb, r.font.name = Pt(size), True, color, BODY
-        return c
+    # ---- 8 step 4: cleaning
+    def cleaning(self, s):
+        a1 = self.box(s, "Shape 3", "Text 4", h=2.45)
+        a2 = self.box(s, "Shape 6", "Text 7", h=2.45)
+        a3 = self.box(s, "Shape 9", "Text 10", y=4.28, h=2.1)
+        x, y, w, h = self.box(s, "Shape 12", "Text 13", y=4.28, h=2.1)
+        self.drop(s, "Text 5", "Text 8", "Text 11", "Text 14")
+        t, st = self.tc, self.sc
+        casts = sum(sum(v["cast_failures"].values()) for v in self.d.clean.values())
+        ncols = sum(len(v["cast_failures"]) for v in self.d.clean.values())
+        child = {k.split(".")[-1]: v for k, v in st["child_tables"].items()}
+        add_text(s, *a1, [
+            bullet("Spark reads each raw file with an all-string schema, then casts explicitly to TIMESTAMP_NTZ, DATE, "
+                   f"DOUBLE, INT or BOOLEAN: {casts}{NBSP}failures in {ncols} typed columns"),
+            bullet(B("Nested JSON: "), "rental_uris {android, ios} → rental_uri_android, rental_uri_ios"),
+            bullet(B("Arrays → child tables: "), f"rental_methods[] → station_rental_methods "
+                   f"({child.get('station_rental_methods', 0):,} rows); eightd_station_services[] → station_eightd_services "
+                   f"({child.get('station_eightd_services', 0)} rows: every array is empty)"),
+        ], size=11.5, before=5)
+        kc = t["keys_changed_by_normalization"]
+        st_changed = sum(st["keys_changed_by_normalization"].values())
+        raw = self.d.valid["traces"]["chosen"]["station_short_name_raw"]
+        add_text(s, *a2, [
+            bullet(M("normalize_key()", 10.5), " on every station code (trip start and end, GBFS short_name): remove "
+                   "diacritics, strip whitespace, upper-case"),
+            bullet(f"Changed {kc['start_station_id']:,} trip starts, {kc['end_station_id']:,} trip ends and {st_changed} "
+                   f"GBFS station{'' if st_changed == 1 else 's'}, e.g. "
+                   f"'{raw.replace(' ', NBSP)}'{NBSP}→{NBSP}'{raw.strip().upper()}'"),
+            bullet(f"Leading zeros: {t['numeric_only_station_codes']} numeric-only codes, so none to restore; the NOAA "
+                   "station ID stays text"),
+            bullet("Dates: trip_date = calendar date of started_at; padded NOAA values trimmed in all "
+                   f"{self.d.clean['noaa_daily_weather']['rows_with_space_padded_values_trimmed']} rows"),
+        ], size=11, before=4, line=1.25)
+        add_text(s, *a3, [
+            bullet(B("Removed: "), "exact duplicates and rows repeating a key (ride_id; station short_name; region_id; "
+                   f"station + date), as a key must identify one record: {t['duplicate_key_rows_removed']} found"),
+            bullet(B("Flagged, kept: "), "probable duplicates (same times, stations, bike and rider type under a new "
+                   f"ride_id): {t['probable_duplicates_flagged']}"),
+            bullet(B("Also flagged: "), f"{t['duration_outliers_flagged']:,} trips over 24 h and "
+                   f"{t['rows_outside_study_period']} that started before July 1, for queries to filter"),
+        ], size=11, before=4, line=1.25)
+        cl = self.d.clean
+        stations = [("stations", st["clean_rows"]), ("station_rental_methods", child.get("station_rental_methods", 0)),
+                    ("station_eightd_services", child.get("station_eightd_services", 0))]
+        others = [("trips", t["clean_rows"]), ("regions", cl["gbfs_system_regions"]["clean_rows"]),
+                  ("weather_daily", cl["noaa_daily_weather"]["clean_rows"])]
+        rows = [[[(a, {"font": MONO, "size": 9.5})], f"{an:,}", [(b, {"font": MONO, "size": 9.5})], f"{bn:,}"]
+                for (a, an), (b, bn) in zip(stations, others)]
+        th = add_table(s, x, y, [2.0, 0.6, 1.6, 1.04], ["Table", "Rows", "Table", "Rows"], rows, size=10.5, row_h=0.26,
+                       align=[L, R, L, R], max_h=h - 0.32)
+        add_text(s, x, y + th + 0.1, w, 0.22, [para("Glue database ", M("bluebikes_silver", 10.5),
+                 " · Apache Iceberg format v2, Parquet")], size=11, line=1.2)
+        return s
 
-    def arrow(self, s, x1, y1, x2, y2, color=MUTED):
-        con = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(x1), Inches(y1), Inches(x2), Inches(y2))
-        con.line.color.rgb = color
-        con.line.width = Pt(1.75)
-        tail = etree.SubElement(con.line._get_or_add_ln(), qn("a:tailEnd"))
-        tail.set("type", "triangle")
-        return con
+    # ---- 9 step 5: integration (+ a second slide for every join failure)
+    def integration(self, s):
+        a1 = self.box(s, "Shape 3", "Text 4")
+        a2 = self.box(s, "Shape 6", "Text 7")
+        a3 = self.box(s, "Shape 9", "Text 10")
+        self.drop(s, "Text 5", "Text 8", "Text 11")
+        j, total = self.j, self.j["total_trips"]
+        st_s, st_e, tw, sr = j["trips_to_gbfs_start"], j["trips_to_gbfs_end"], j["trips_to_weather"], j["stations_to_regions"]
+        add_text(s, *a1, [
+            bullet(B("Trips → GBFS stations: "), "start_station_id and end_station_id = station_short_name, both "
+                   "normalized; two LEFT joins"),
+            bullet(B("Stations → regions: "), "region_id; LEFT join, and stations without one become 'Unassigned'"),
+            bullet(B("Trips → NOAA: "), "trip_date = weather_date; LEFT join"),
+            bullet(B("Station-days: "), f"active stations × {self.n_days} days (CROSS JOIN), then the day's departures "
+                   "and arrivals by LEFT join, zero-filled"),
+            bullet(B("Why LEFT joins: "), "every trip stays in gold, and *_matched flags count the failures instead of "
+                   "hiding them"),
+        ], size=11.5, before=6, line=1.25)
+        start_lost = st_s["trip_rows_code_not_in_gbfs"] + st_s["trip_rows_null_station_id"]
+        end_lost = st_e["trip_rows_code_not_in_gbfs"] + st_e["trip_rows_null_station_id"]
+        add_text(s, *a2, [
+            bullet(B("Trips → GBFS start: "), f"{start_lost:,} trips ({start_lost / total:.1%}): "
+                   f"{st_s['trip_rows_code_not_in_gbfs']:,} at {st_s['distinct_codes_not_in_gbfs']} codes missing from the "
+                   f"December GBFS snapshot, likely summer-only stations; {st_s['trip_rows_null_station_id']:,} e-bike "
+                   "trips with no start station"),
+            bullet(B("Trips → GBFS end: "), f"{end_lost:,}: the same missing codes plus {st_e['trip_rows_null_station_id']:,} "
+                   "trips with no end station"),
+            bullet(B("Trips → NOAA: "), f"{tw['trip_rows_without_weather_day']} trips started on "
+                   f"{next(iter(tw['unmatched_by_trip_date']), 'another day')}, inside the July file"),
+            bullet(B("GBFS → trips: "), f"{st_s['gbfs_stations_with_no_trip_rows']} stations had no Q3 trips (opened later)"),
+            bullet(B("Stations → regions: "), f"{sr['stations_null_region_id']} without a region_id (newer areas such as Salem)"),
+            para(("Every join, both sides: next slide", {"italic": True, "color": GRAY}), before=6),
+        ], size=11.5, before=6, line=1.25)
+        desc = [("trips_enriched", "one trip, with its start and end stations' municipality and docks and its day's weather",
+                 "both BQs: the trip-level base the other two are aggregated from"),
+                ("station_day_weather", f"one station on one study day (zero-filled): departures, arrivals, net flow, "
+                 "per-dock metrics and the weather", "BQ1 by municipality per dock; BQ2 turnover and imbalance"),
+                ("daily_weather_ridership", "one study day, system-wide: trips, rider and bike mix, trips per dock, weather",
+                 "BQ1: rain and heat")]
+        paras = []
+        for i, (name, row, serves) in enumerate(desc):
+            paras += [para(M(name, 11, bold=True, color=NAVY), (f"  {self.gold[name]:,} rows", {"color": GRAY, "size": 10.5}),
+                           before=0 if i == 0 else 12),
+                      para(B("Row: "), row, before=2), para(B("Serves: "), serves, before=2)]
+        add_text(s, *a3, paras, size=11.5, line=1.25)
+        cont = self.T.clone_frame(s, "STEP 5", "Data Integration: Rows That Fail to Join")
+        x, y, w, h = add_card(cont, 0.90, 1.68, 11.54, 4.70, heading="Rows on each side of each join that fail to match")
+        codes = ", ".join(c_["station_code"] for c_ in st_s["top_codes_not_in_gbfs"][:3])
+        warehouse = next((c_ for c_ in st_s["top_codes_not_in_gbfs"]
+                          if "warehouse" in (c_.get("name_in_trip_file") or "").lower()), None)
+        start_types = st_s["trip_rows_null_station_id_by_bike_type"]
+        end_types = st_e["trip_rows_null_station_id_by_bike_type"]
+        start_reason = ("No start station: e-bikes unlocked away from a dock (all are e-bikes)"
+                        if set(start_types) == {"electric_bike"} else
+                        "No start station: " + ", ".join(f"{v:,} {k.replace('_', ' ')}s" for k, v in start_types.items()))
+        end_reason = (f"No end station: {end_types.get('electric_bike', 0):,} e-bikes parked off-dock, "
+                      f"{end_types.get('classic_bike', 0):,} classic bikes (likely lost or force-ended); "
+                      f"{st_e['trip_rows_null_station_id_missing_coordinates']:,} lack end coordinates")
+        rows = [
+            ["Trips → GBFS (start)", "trips", f"{st_s['trip_rows_null_station_id']:,}", start_reason],
+            ["Trips → GBFS (start)", "trips", f"{st_s['trip_rows_code_not_in_gbfs']:,}",
+             f"{st_s['distinct_codes_not_in_gbfs']} codes missing from the December snapshot: likely seasonal stations "
+             f"removed for winter ({codes})" + (f", plus the {warehouse['station_code']} warehouse" if warehouse else "")],
+            ["Trips → GBFS (end)", "trips", f"{st_e['trip_rows_null_station_id']:,}", end_reason],
+            ["Trips → GBFS (end)", "trips", f"{st_e['trip_rows_code_not_in_gbfs']:,}", "The same missing station codes"],
+            ["GBFS → trips", "stations", f"{st_s['gbfs_stations_with_no_trip_rows']}",
+             "Opened after Q3 (e.g. Cambridge M32102–M32105) or not in service"],
+            ["Trips → NOAA", "trips", f"{tw['trip_rows_without_weather_day']}",
+             "Started 2026-06-30, ended 07-01: the monthly files appear to be split by end time"],
+            ["NOAA → trips", "days", f"{tw['weather_days_without_trips']}", "Every study day has trips"],
+            ["Stations → regions", "stations", f"{sr['stations_null_region_id']}",
+             "No region_id: newer areas (Salem, Medford) → 'Unassigned'"],
+            ["Regions → stations", "regions", f"{len(sr['regions_with_no_stations'])}",
+             "Operator or legacy regions (Lyft, Motivate, 8D, Quincy, Hingham)"],
+        ]
+        th = add_table(cont, x, y, [2.3, 1.0, 1.05, 6.75], ["Join", "Side", "Rows", "Hypothesized reason"], rows,
+                       size=11, row_h=0.33, align=[L, L, R, L], max_h=h - 0.36)
+        add_text(cont, x, y + th + 0.12, w, 0.24, [para(("Left joins keep every trip in gold.trips_enriched; "
+                 "the *_matched flags record which joins succeeded, so these rows are counted, not dropped.",
+                 {"italic": True}))], size=11, color=GRAY, line=1.2)
+        return [s, cont]
 
-    def header(self, s, badge, title, kicker=None):
-        self.circle(s, 0.6, 0.42, 0.66, badge, fill=NAVY, size=15 if len(badge) > 1 else 18)
-        self.text(s, 1.42, 0.36, 11.3, 0.72, title, size=30, bold=True, color=NAVY, font=HEAD,
-                  anchor=MSO_ANCHOR.MIDDLE, name="Title")
-        if kicker:
-            self.text(s, 1.42, 1.08, 11.3, 0.5, kicker, size=16, color=MUTED, name="Kicker")
+    # ---- 10 step 6: validation
+    def validation(self, s):
+        x, y, w, h = self.box(s, "Shape 3", "Text 4", h=2.2)
+        a2 = self.box(s, "Shape 5", "Text 6", y=4.0, h=2.38)
+        a3 = self.box(s, "Shape 7", "Text 8", y=4.0, h=2.38)
+        self.drop(s, "Table 0", "Table 1", "Text 9")
+        counts = {}
+        for r in self.d.valid["counts"]:
+            counts.setdefault((r["dataset"], r["stage"][:1]), []).append(r["count"])
+        n_child = sum(self.sc["child_tables"].values())
+        diffs = {"bluebikes_trips": f"None: {self.tc['duplicate_key_rows_removed']} duplicates removed; long and "
+                                    "pre-quarter trips are flagged, not dropped",
+                 "gbfs_station_information": f"None; rental_methods exploded into {n_child:,} child rows",
+                 "gbfs_system_regions": "None", "noaa_daily_weather": "None"}
+        names = {"bluebikes_trips": "Bluebikes trips", "gbfs_station_information": "GBFS stations",
+                 "gbfs_system_regions": "GBFS regions", "noaa_daily_weather": "NOAA weather"}
+        rows = [[names[k], f"{counts[(k, '1')][0]:,}", f"{counts[(k, '2')][0]:,}", f"{counts[(k, '3')][0]:,}", diffs[k]]
+                for k in names]
+        add_table(s, x, y + 0.01, [2.0, 1.15, 1.15, 1.15, 5.65], ["Dataset", "Source", "Raw (S3)", "Clean",
+                  "Differences explained"], rows, size=11, row_h=0.3, align=[L, R, R, R, L], max_h=h)
+        ax, ay, aw, ah = a2
+        active = counts.get(("gbfs_station_information", "4"), [0])[0]
+        rows = [[("trips_enriched", {"font": MONO, "size": 9.5}), "silver trips + stations, regions, weather",
+                 f"{self.gold['trips_enriched']:,}", "= clean trips: left joins keep every trip"],
+                [("station_day_weather", {"font": MONO, "size": 9.5}), "silver stations × days + trips",
+                 f"{self.gold['station_day_weather']:,}", f"= {active} active stations × {self.n_days} days"],
+                [("daily_weather_ridership", {"font": MONO, "size": 9.5}), "weather_daily + trips",
+                 f"{self.gold['daily_weather_ridership']:,}", f"= {self.n_days} study days, Jul 1–Sep 30"]]
+        add_table(s, ax, ay + 0.01, [2.12, 1.75, 0.85, 1.66], ["Curated table", "Built from", "Rows",
+                  "Expected rows and why"], [[[r[0]], r[1], r[2], r[3]] for r in rows], size=10.5, row_h=0.3,
+                  align=[L, L, R, L], max_h=ah)
+        bx, by, bw, bh = a3
+        top = self.stats(s, bx, by, bw, [(f"{self.passed} / {len(self.checks)}", "key and reconciliation checks pass")],
+                         big=22, label_size=11) + 0.14
+        uniq = [kc for kc in self.d.valid["key_checks"] if kc["unique_expected"] and kc["table"].split(".")[1].endswith("gold")]
+        add_text(s, bx, by + top, bw, bh - top, [
+            bullet("No NULL join keys in any gold table"),
+            bullet("Unique where expected: " + "; ".join(f"{kc['key'].replace(', ', ' + ')} ({kc['rows']:,} rows)"
+                                                          for kc in uniq) + ": 0 duplicates"),
+            bullet("All counts and checks: Appendix C")], size=11, before=3, line=1.2)
+        return s
 
-    def footer(self, s, dark=False, source=None):
-        col = SKY if dark else MUTED
-        self.text(s, 0.6, 7.0, 8.5, 0.3, f"{COURSE} · Bluebikes ELT pipeline", size=10, color=col)
-        self.text(s, 11.2, 7.0, 1.53, 0.3, f"{self.count} / {self.total}", size=10, color=col, align=PP_ALIGN.RIGHT)
-        if source:
-            self.text(s, 0.6, 6.68, 12.1, 0.3, source, size=10, color=col, italic=True)
+    # ---- 11 step 6: record traces
+    def traces(self, s):
+        tr = self.d.valid["traces"]
+        ch, trip, sta, wea = tr["chosen"], tr["trip"], tr["station"], tr["weather"]
+        src_t, sil_t, gte = trip["source_postgresql"], trip["silver_trips"], trip["gold_trips_enriched"]
+        src_s, sil_s, gsd = sta["source_mongodb"], sta["silver_stations"], sta["gold_station_day_weather"]
+        src_w, sil_w, gdw = wea["source_mongodb"], wea["silver_weather_daily"], wea["gold_daily_weather_ridership"]
+        raw = ch["station_short_name_raw"]
+        space = "trailing space" if raw.endswith(" ") else "leading space" if raw.startswith(" ") else "as stored"
 
-    def table(self, s, x, y, col_w, header, rows, size=12, row_h=0.34, head_fill=NAVY, zebra=True,
-              align=None, bold_col0=False, head_h=None):
-        head_h = head_h or row_h
-        shape = s.shapes.add_table(len(rows) + 1, len(header), Inches(x), Inches(y),
-                                   Inches(sum(col_w)), Inches(head_h + row_h * len(rows)))
-        tbl = shape.table
-        tbl.first_row, tbl.horz_banding = True, False
-        for j, cw in enumerate(col_w):
-            tbl.columns[j].width = Inches(cw)
-        for i in range(len(rows) + 1):
-            tbl.rows[i].height = Inches(head_h if i == 0 else row_h)
-        for i, row in enumerate([header] + rows):
-            for j, val in enumerate(row):
-                cell = tbl.cell(i, j)
-                cell.fill.solid()
-                cell.fill.fore_color.rgb = head_fill if i == 0 else (PALE if zebra and i % 2 == 0 else WHITE)
-                cell.margin_left = cell.margin_right = Inches(0.06)
-                cell.margin_top = cell.margin_bottom = Inches(0.02)
-                cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-                tf = cell.text_frame
-                tf.word_wrap = True
-                p = tf.paragraphs[0]
-                p.alignment = (align[j] if align else PP_ALIGN.LEFT) if i > 0 else PP_ALIGN.LEFT
-                r = p.add_run()
-                r.text = str(val)
-                r.font.size = Pt(size)
-                r.font.name = BODY
-                r.font.bold = i == 0 or (bold_col0 and j == 0)
-                r.font.color.rgb = WHITE if i == 0 else INK
-        return shape
+        def raw_file(rec):
+            return rec["raw_s3_line"].split("\n", 1)[0].rsplit("/", 1)[-1]
+        records = [
+            ("Shape 3", "Text 4", "Record 1 · a trip", [
+                ("Key", f"ride_id {ch['ride_id']}"),
+                ("Source · PostgreSQL public.trips", f"{src_t['rideable_type'].replace('_', ' ')}, {src_t['member_casual']} "
+                 f"rider, started {src_t['started_at'][:19]}; start_station_id '{src_t['start_station_id']}' ({space})"),
+                (f"S3 raw · {raw_file(trip)}", "the same CSV line, the space still in the station code"),
+                ("Clean · silver.trips", f"start_station_id '{sil_t['start_station_id']}', trip_date {sil_t['trip_date']}, "
+                 f"{sil_t['duration_minutes']} min, no flags set"),
+                ("Curated · gold.trips_enriched", f"start municipality {gte['start_region']}, {gte['start_capacity']} "
+                 f"docks; {gte['precip_category']} ({gte['prcp_in']} in), {gte['day_type']}"),
+            ]),
+            ("Shape 6", "Text 7", "Record 2 · its start station", [
+                ("Key", f"short_name '{src_s['short_name']}' → station_id '{sil_s['station_short_name']}'"),
+                ("Source · MongoDB gbfs.station_information", f"{src_s['name']}, capacity {src_s['capacity']}, "
+                 f"rental_methods [{', '.join(src_s['rental_methods'])}], nested rental_uris"),
+                (f"S3 raw · {raw_file(sta)}", "the identical JSON document on one line"),
+                ("Clean · silver.stations", f"station_short_name '{sil_s['station_short_name']}', rental_uri_android and "
+                 f"_ios columns, region_id {sil_s['region_id'] or 'null'}; {len(sta['silver_station_rental_methods'])} "
+                 "rows in station_rental_methods"),
+                ("Curated · gold.station_day_weather", f"on {gsd['trip_date']}: {gsd['departures']} departures, "
+                 f"{gsd['arrivals']} arrivals, net flow {signed(gsd['net_flow'])}, turnover {f(gsd['turnover_per_dock']):.2f} "
+                 f"per dock, {gsd['precip_category']}"),
+            ]),
+            ("Shape 9", "Text 10", "Record 3 · that day's weather", [
+                ("Key", f"DATE {src_w['DATE']}, station {src_w['STATION']}"),
+                ("Source · MongoDB noaa.daily_summaries", f"strings as published: PRCP \"{src_w['PRCP']}\", TMAX "
+                 f"\"{src_w['TMAX']}\", WDF2 \"{src_w['WDF2']}\" (space-padded)"),
+                (f"S3 raw · {raw_file(wea)}", "the identical JSON line, values still padded"),
+                ("Clean · silver.weather_daily", f"prcp_in {sil_w['prcp_in']}, tmax_f {sil_w['tmax_f']}, wind direction "
+                 f"{sil_w['fastest_2min_wind_dir_deg']} (trimmed and typed)"),
+                ("Curated · gold.daily_weather_ridership", f"{int(gdw['total_trips']):,} trips that day, "
+                 f"{gdw['precip_category']}, {gdw['day_type']}, {f(gdw['trips_per_dock']):.2f} trips per dock"),
+            ]),
+        ]
+        for box, head, heading, items in records:
+            paras = []
+            for i, (label, value) in enumerate(items):
+                paras += [para(B(label, color=NAVY), before=0 if i == 0 else 8), para(value, before=1)]
+            add_text(s, *self.box(s, box, head, heading=heading), paras, size=11, line=1.25)
+        self.drop(s, "Text 5", "Text 8", "Text 11")
+        add_text(s, 0.9, 6.46, 11.54, 0.28, [para((f"All three records meet in gold on {ch['date']}. Full stage-by-stage "
+                 "records: docs/generated/step6_record_traces.md", {"italic": True}))], size=11, color=GRAY)
+        return s
 
-    def card(self, s, x, y, w, h, title, lines, title_color=NAVY, fill=SKY, size=14, bullets=True, title_size=17):
-        self.box(s, x, y, w, h, fill=fill)
-        self.text(s, x + 0.2, y + 0.14, w - 0.4, 0.45, title, size=title_size, bold=True, color=title_color)
-        self.text(s, x + 0.2, y + 0.62, w - 0.4, h - 0.75, lines, size=size, bullets=bullets, space_after=5)
+    # ---- 12 step 7: serving
+    def serving(self, s):
+        x, y, w, h = self.box(s, "Shape 3", "Text 4")
+        a2 = self.box(s, "Shape 6", "Text 7")
+        self.drop(s, "Text 5", "Text 8")
+        dbs: dict[str, list[str]] = {}
+        for t in self.d.serve["catalog"]:
+            dbs.setdefault(t["database"], []).append(t["table"])
+        gold_db = next(db for db in dbs if db.endswith("gold"))
+        silver_db = next(db for db in dbs if db.endswith("silver"))
+        gold_order = ["trips_enriched", "station_day_weather", "daily_weather_ridership"]
+        gold_tables = sorted(dbs[gold_db], key=lambda t: gold_order.index(t) if t in gold_order else 99)
+        add_text(s, x, y, w, h, [
+            para(B("Database "), M(gold_db, 11.5, bold=True), " (curated, read by the queries)", color=NAVY),
+            *[bullet(M(t, 10.5)) for t in gold_tables],
+            para(B("Database "), M(silver_db, 11.5, bold=True), " (clean)", color=NAVY, before=10),
+            para(M(", ".join(sorted(dbs[silver_db])), 10)),
+            para(B("How tables are registered", color=NAVY), before=12),
+            bullet("Spark writes every table through Iceberg's GlueCatalog, so its Glue entry (table type ICEBERG and the "
+                   "metadata location) is created as the table is written"),
+            bullet("Step 7 lists the catalog with boto3 as evidence; Glue runs on Floci"),
+        ], size=11.5, before=4, line=1.25)
+        x, y, w, h = a2
+        paras = []
+        for i, q in enumerate(self.d.serve["queries"]):
+            purpose = QUERY_NOTES.get(q["name"], (q["title"], []))[0]
+            paras.append(para(M(q["name"], 10.5, bold=True, color=NAVY), (f"   {purpose}", {"size": 10.5}),
+                              before=0 if i == 0 else 7, line=1.2))
+            limit = int(w / text_w("M", 8.5, MONO)) - 1
+            paras += [para(M(self.elide(line, limit), 8.5, color=SLATE), before=1, line=1.15) for line in self.excerpt(q)]
+        paras.append(para((f"Saved as Athena named queries in workgroup {self.d.serve['workgroup']}; every run updates them in "
+                           "place and executes the stored SQL. Floci keeps no CREATE VIEW, so saved queries stand in for "
+                           "views. Full SQL: Appendix B.", {"italic": True}), size=10.5, color=GRAY, before=10, line=1.2))
+        add_text(s, x, y, w, h, paras, size=10.5)
+        return s
 
-    def stat(self, s, x, y, w, h, big, label, color=BLUE, fill=SKY, big_size=40):
-        self.box(s, x, y, w, h, fill=fill)
-        self.text(s, x + 0.2, y + 0.15, w - 0.4, 0.85, big, size=big_size, bold=True, color=color, font=HEAD)
-        self.text(s, x + 0.2, y + 1.02, w - 0.4, h - 1.1, label, size=14, color=INK)
+    # ---- 13 findings (+ one detail slide per business question)
+    def findings(self, s):
+        T = self.T
+        a1 = self.box(s, "Shape 3", "Text 4", h=3.55, heading="Business question 1 · Weather sensitivity")
+        a2 = self.box(s, "Shape 6", "Text 7", h=3.55, heading="Business question 2 · Peak-day station pressure")
+        a3 = self.box(s, "Shape 9", "Text 10", y=5.33, h=1.05)
+        self.drop(s, "Text 5", "Text 8", "Text 11")
+        x, y, w, h = a1
+        add_text(s, x, y, w, 0.4, "Average trips per day by rain category, Q3 2026 (saved query bq1_ridership_by_precip)",
+                 size=10.5, color=GRAY, line=1.2)
+        cats = ["Dry", "Light rain", "Heavy rain"]
+        cd = CategoryChartData()
+        cd.categories = cats
+        for dt in ("Weekday", "Weekend/Holiday"):
+            cd.add_series(dt, [f(self.precip[(dt, c_)]["avg_daily_trips"]) for c_ in cats])
+        gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(x), Inches(y + 0.38), Inches(w), Inches(1.65), cd)
+        plot = style_chart(gf.chart, legend=True)
+        plot.gap_width, plot.overlap = 60, -5
+        plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        for ser, col in zip(plot.series, (NAVY, SKY)):
+            ser.format.fill.solid()
+            ser.format.fill.fore_color.rgb = col
+        hide_value_axis(gf.chart)
+        add_text(s, x, y + 2.12, w, h - 2.12, [
+            f"Heavy rain cuts trips {pct(self.wk_heavy['pct_trips_vs_dry'])[1:]} on weekdays and "
+            f"{pct(self.we_heavy['pct_trips_vs_dry'])[1:]} on weekends; light rain barely moves weekdays "
+            f"({pct(self.wk_light['pct_trips_vs_dry'])}). Per dock, {and_list([r['region_name'] for r in self.most3])} "
+            "lose the most on wet days."], size=12, line=1.25)
+        x, y, w, h = a2
+        add_text(s, x, y, w, 0.4, "Daily dock turnover on good riding days, top 6; dark = on Mass Ave "
+                 "(saved query bq2_station_turnover_good_days)", size=10.5, color=GRAY, line=1.2)
+        top = self.turnover[:6][::-1]                       # bar charts draw the first category at the bottom
+        cd = CategoryChartData()
+        cd.categories = [clip(short_name(r["station_name"]), 30) for r in top]
+        cd.add_series("Turnover per dock", [f(r["turnover_per_dock_good_days"]) for r in top])
+        gf = s.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(x), Inches(y + 0.38), Inches(w), Inches(1.65), cd)
+        plot = style_chart(gf.chart, num_fmt='0.0"×"')
+        plot.gap_width = 40
+        plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        color_points(plot.series[0], [NAVY if on_mass_ave(r["station_name"]) else SKY for r in top])
+        hide_value_axis(gf.chart)
+        tf_, te_ = self.top_fill, self.top_empty
+        add_text(s, x, y + 2.12, w, h - 2.12, [
+            f"The busiest docks turn over {self.lo_turn:.0f}–{self.hi_turn:.0f}× a day on good days{self.mass_txt}. "
+            f"{short_name(tf_['station_name'])} gains {f(tf_['avg_daily_net_flow']):.0f} bikes a day while "
+            f"{short_name(te_['station_name'])} loses {abs(f(te_['avg_daily_net_flow'])):.0f}."], size=12, line=1.25)
+        x, y, w, h = a3
+        miss = self.j["trips_to_gbfs_start"]["trip_rows_code_not_in_gbfs"] / self.j["total_trips"]
+        cool = next((r for r in self.temp if r["temp_band"].startswith("Cool")), None)
+        lims = [f"GBFS is a December snapshot: {miss:.0%} of Q3 trips start at codes missing from it",
+                "One weather station (Logan) stands in for the whole service area",
+                "Summer only: no snow" + (f" and just {cool['dry_days']} cool dry days" if cool else ""),
+                "Daily net flow hides intra-day swings (morning drain, evening fill)"]
+        cw = (w - 0.3) / 2
+        add_text(s, x, y, cw, h, [bullet(t) for t in lims[:2]], size=11, before=2, line=1.2)
+        add_text(s, x + cw + 0.3, y, cw, h, [bullet(t) for t in lims[2:]], size=11, before=2, line=1.2)
+        return [s, self.findings_bq1(s), self.findings_bq2(s)]
 
-    def style_chart(self, chart, title=None, legend=False, num_fmt='#,##0'):
-        chart.font.name = BODY
-        chart.font.size = Pt(12)
-        chart.font.color.rgb = INK
-        chart.has_title = bool(title)
-        if title:
-            chart.chart_title.text_frame.text = title
-            tp = chart.chart_title.text_frame.paragraphs[0]
-            tp.runs[0].font.size, tp.runs[0].font.bold, tp.runs[0].font.color.rgb = Pt(14), True, NAVY
-        chart.has_legend = legend
-        if legend:
-            chart.legend.position = XL_LEGEND_POSITION.TOP
-            chart.legend.include_in_layout = False
-            chart.legend.font.size = Pt(12)
-        plot = chart.plots[0]
-        plot.has_data_labels = True
-        dl = plot.data_labels
-        dl.number_format, dl.number_format_is_linked = num_fmt, False
-        dl.font.size, dl.font.color.rgb = Pt(12), INK
-        va = chart.value_axis
-        va.has_major_gridlines = True
-        va.major_gridlines.format.line.color.rgb = LINE
-        va.format.line.fill.background()
-        va.tick_labels.font.size, va.tick_labels.font.color.rgb = Pt(11), MUTED
-        va.tick_labels.number_format, va.tick_labels.number_format_is_linked = num_fmt, False
-        ca = chart.category_axis
-        ca.tick_labels.font.size, ca.tick_labels.font.color.rgb = Pt(12), INK
-        ca.format.line.color.rgb = LINE
-        ca.has_major_gridlines = False
-        return plot
+    def findings_bq1(self, src):
+        sl = self.T.clone_frame(src, "FINDINGS", "Business Question 1 in Detail: Weather and Demand")
+        x, y, w, h = add_card(sl, 0.90, 1.68, 6.95, 4.70, heading="Wet-day change in departures per dock, by municipality")
+        reg = sorted(self.region, key=lambda r: f(r["pct_change_wet_vs_dry"]), reverse=True)   # smallest drop at the bottom
+        cd = CategoryChartData()
+        cd.categories = [r["region_name"].replace(" (no region_id)", "*") for r in reg]
+        cd.add_series("Change vs. dry days", [abs(f(r["pct_change_wet_vs_dry"])) for r in reg])
+        gf = sl.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(x), Inches(y), Inches(w), Inches(3.3), cd)
+        plot = style_chart(gf.chart, num_fmt='"−"0"%"')
+        plot.gap_width = 45
+        plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        most = {r["region_name"] for r in self.most3}
+        color_points(plot.series[0], [RED if r["region_name"] in most else NAVY for r in reg])
+        hide_value_axis(gf.chart)
+        add_text(sl, x, y + 3.38, w, 0.6, "Red: the three most rain-sensitive municipalities. Wet day = at least 0.01 in of "
+                 "rain at Logan. * Unassigned = stations without a GBFS region_id (mostly Salem and Medford). Saved query "
+                 "bq1_region_weather_sensitivity.", size=10, color=GRAY, line=1.2)
+        x, y, w, h = add_card(sl, 8.0, 1.68, 4.44, 4.70, heading="Who stops riding, and heat")
+        cy = y + 0.14 + self.stats(sl, x, y, w, [
+            (f"{pct(self.wk_heavy['pct_casual_vs_dry'])} / {pct(self.wk_heavy['pct_member_vs_dry'])}",
+             "casual / member trips, heavy-rain weekdays vs. dry"),
+            (f"{pct(self.wk_light['pct_trips_vs_dry'])} / {pct(self.we_light['pct_trips_vs_dry'])}",
+             "light rain: weekday / weekend trips vs. dry")], big=20, label_size=10.5)
+        bl = self.by_loss
+        volume = (f"In volume, {bl[0]['region_name']} loses ≈{n(bl[0]['departures_lost_per_wet_day'])} departures per wet "
+                  f"day and {bl[1]['region_name']} ≈{n(bl[1]['departures_lost_per_wet_day'])}: smaller drops in percent, "
+                  "on far more docks.")
+        vh = paras_h(volume, w, size=11, line=1.25)
+        add_text(sl, x, cy, w, vh, volume, size=11, line=1.25)
+        cy += vh + 0.16
+        add_text(sl, x, cy, w, 0.22, B("Heat costs riders too (dry days only)", color=NAVY), size=11.5, line=1.2)
+        cy += 0.28
+        rows = [[r["temp_band"], r["dry_days"], n(r["avg_daily_trips"]), n(r["avg_weekday_trips"])] for r in self.temp]
+        cy += add_table(sl, x, cy, [1.6, 0.6, 0.9, 0.9], ["Daily high", "Days", "Trips/day", "Weekdays"], rows,
+                        size=10.5, row_h=0.26, align=[L, R, R, R]) + 0.1
+        add_text(sl, x, cy, w, y + h - cy, "Weekdays = trips per dry weekday, so the weekday/weekend mix cannot explain "
+                 "the gap. Saved query bq1_ridership_by_temperature.", size=10, color=GRAY, line=1.2)
+        return sl
 
-    @staticmethod
-    def color_points(series, colors):
-        """Color bars one by one. Each <c:dPt> also gets invertIfNegative=0: without it LibreOffice draws
-        negative bars as positive ones (absolute values) when it exports the PDF."""
-        for idx, col in enumerate(colors):
-            pt = series.points[idx]
-            pt.format.fill.solid()
-            pt.format.fill.fore_color.rgb = col
-        for dpt in series._element.findall(qn("c:dPt")):
-            if dpt.find(qn("c:invertIfNegative")) is None:
-                inv = etree.Element(qn("c:invertIfNegative"))
-                inv.set("val", "0")
-                dpt.find(qn("c:idx")).addnext(inv)
+    def findings_bq2(self, src):
+        sl = self.T.clone_frame(src, "FINDINGS", "Business Question 2 in Detail: Station Pressure on Good Days")
+        x, y, w, h = add_card(sl, 0.90, 1.68, 6.95, 4.70, heading="Highest daily dock turnover on good riding days")
+        shown = self.turnover[:10]
+        rows = [[r["turnover_rank"], [(r["station_name"], {"bold": True, "color": NAVY} if on_mass_ave(r["station_name"])
+                                       else {})], r["region_name"], r["capacity"],
+                 f"{f(r['turnover_per_dock_good_days']):.1f}×", f"{f(r['turnover_per_dock_other_days']):.1f}×"]
+                for r in shown]
+        col_w = [0.35, 2.86, 1.2, 0.6, 0.75, 0.75]
+        th = add_table(sl, x, y, col_w, ["#", "Station", "Municipality", "Docks", "Good days", "Other days"], rows,
+                       size=10.5, row_h=0.29, align=[C, L, L, R, R, R], max_h=h - 0.45)
+        add_text(sl, x, y + th + 0.12, w, 0.36, f"Turnover = (departures + arrivals) / docks, averaged over the "
+                 f"{shown[0]['good_days']} good riding days (dry, high 65–89 °F). Bold = on Mass Ave. Saved query "
+                 "bq2_station_turnover_good_days.", size=10, color=GRAY, line=1.2)
+        x, y, w, h = add_card(sl, 8.0, 1.68, 4.44, 4.70, heading="Where bikes pile up and run out")
+        hs = sorted(self.hotspots[:8], key=lambda r: f(r["net_flow_per_dock"]))      # most negative at the bottom
+        vals = [f(r["net_flow_per_dock"]) for r in hs]
+        cd = CategoryChartData()
+        cd.categories = [clip(short_name(r["station_name"]), 24) for r in hs]
+        cd.add_series("Net flow per dock", vals)
+        gf = sl.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(x), Inches(y), Inches(w), Inches(2.3), cd)
+        plot = style_chart(gf.chart, num_fmt='+0.00;"−"0.00')
+        plot.gap_width = 40
+        plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        ser = plot.series[0]
+        ser.invert_if_negative = False
+        color_points(ser, [NAVY if v > 0 else RED for v in vals])
+        va = gf.chart.value_axis                      # leave room beside the bars for their labels
+        lo, hi = min(vals + [0]), max(vals + [0])
+        va.minimum_scale = lo - 0.45 * (hi - lo) if lo < 0 else 0
+        va.maximum_scale = hi + 0.35 * (hi - lo)
+        gf.chart.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
+        hide_value_axis(gf.chart)
+        def flows(rows):     # a no-break space keeps each number on the line of its station's last word
+            return ", ".join(f"{short_name(r['station_name'])}{NBSP}{signed(r['avg_daily_net_flow'])}" for r in rows[:3])
+        lists = [para(B("Fills, remove bikes: ", color=NAVY), flows(self.fills)),
+                 para(B("Empties, deliver bikes: ", color=RED), flows(self.empties), before=6)]
+        lh = paras_h(lists, w, size=10.5, line=1.25)
+        add_text(sl, x, y + 2.38, w, lh, lists, size=10.5, line=1.25)
+        note = ("Bars: net flow per dock per good day, (arrivals − departures) / docks; lists: bikes a day. Saved query "
+                "bq2_rebalancing_hotspots_good_days.")
+        nh = paras_h(note, w, size=10, line=1.2)
+        add_text(sl, x, max(y + 2.38 + lh + 0.14, y + h - nh), w, nh, note, size=10, color=GRAY, line=1.2)
+        if y + 2.38 + lh + 0.14 + nh > y + h + 0.02:
+            warn(sl, "the rebalancing lists and their note do not fit the card")
+        return sl
 
-    def notes(self, s, text):
-        s.notes_slide.notes_text_frame.text = text
+    # ---- appendix
+    def appendix(self, s):
+        self.toc_area = self.box(s, "Shape 3", "Text 4", heading="Appendix contents")
+        self.drop(s, "Text 5", "Text 6")
+        self.toc_slide = s
+        a, b, c_, d_ = [self.app_manifests(s)], self.app_sql(s), self.app_checks(s), [self.app_run(s)]
+        self.app_groups = [
+            ("Appendix A", "Dataset manifests: source, extract query, time window, S3 file, size, MD5 and row counts "
+                           "for each bronze load", a),
+            ("Appendix B", f"Complete SQL of the {self.nq_word} saved Athena queries", b),
+            ("Appendix C", "Row counts at every stage, every validation check and the reconciliations", c_),
+            ("Appendix D", "Containers, step run times, how the results were verified, and next steps", d_),
+        ]
+        return [s] + a + b + c_ + d_
 
+    def fill_toc(self, order, supports):
+        pos = {sl.part: i + 1 for i, sl in enumerate(order)}
+        rows = []
+        for (label, what, slides), (step, main) in zip(self.app_groups, supports):
+            first, last = pos[slides[0].part], pos[slides[-1].part]
+            rows.append([[(label, {"bold": True})], what, f"{first}" if first == last else f"{first}–{last}",
+                         f"{step} (slide {pos[main.part]})"])
+        x, y, w, h = self.toc_area
+        th = add_table(self.toc_slide, x, y + 0.02, [1.35, 6.5, 1.0, 2.25], ["Appendix", "Contents", "Slides", "Supports"],
+                       rows, size=12, row_h=0.5, align=[L, L, C, L], max_h=h)
+        add_text(self.toc_slide, x, y + 0.02 + th + 0.22, w, 0.24, [para(("Each appendix slide carries its letter in the "
+                 "step label, and the main slide it supports points to it.", {"italic": True}))], size=11.5, color=GRAY,
+                 line=1.2)
 
-# ----------------------------------------------------------------------------- slides
-def build(d: Data) -> Presentation:
-    k = Deck(d)
-    precip = {(r["day_type"], r["precip_category"]): r for r in d.query("bq1_ridership_by_precip")}
-    temp = d.query("bq1_ridership_by_temperature")
-    region = d.query("bq1_region_weather_sensitivity")
-    turnover = d.query("bq2_station_turnover_good_days")
-    hotspots = d.query("bq2_rebalancing_hotspots_good_days")
-    wk_heavy, we_heavy = precip[("Weekday", "Heavy rain")], precip[("Weekend/Holiday", "Heavy rain")]
-    named = [r for r in region if not r["region_name"].startswith("Unassigned")]
-    most, least = min(named, key=lambda r: f(r["pct_change_wet_vs_dry"])), max(named, key=lambda r: f(r["pct_change_wet_vs_dry"]))
-    top_turn = turnover[0]
-    top_fill = max(hotspots, key=lambda r: f(r["avg_daily_net_flow"]))
-    top_empty = min(hotspots, key=lambda r: f(r["avg_daily_net_flow"]))
-    trips_total = d.baseline["datasets"]["bluebikes_trips"]["count"]
-    n_stations = d.baseline["datasets"]["gbfs_station_information"]["count"]
-    n_days = d.baseline["datasets"]["noaa_daily_weather"]["count"]
-    checks = d.valid["key_checks"] + d.valid["reconciliation"]
-    passed = sum(1 for c in checks if c["result"] == "PASS")
-    j = d.integ["joins"]
-    lo_turn, hi_turn = f(turnover[-1]["turnover_per_dock_good_days"]), f(top_turn["turnover_per_dock_good_days"])
-    mass_lead = 0                                   # how many of the top turnover stations in a row are on Mass Ave
-    for r in turnover:
-        if not on_mass_ave(r["station_name"]):
-            break
-        mass_lead += 1
-    all_wet_drop = all(f(r["pct_change_wet_vs_dry"]) < 0 for r in region)
-    most3 = sorted(named, key=lambda r: f(r["pct_change_wet_vs_dry"]))[:3]
+    def app_manifests(self, src):
+        sl = self.T.clone_frame(src, "APPENDIX A", "Dataset Manifests")
+        man = self.d.bronze["manifests"]
+        transforms = sorted({m["transformation_applied"] for m in man})
+        note = [para((f"Transformation applied to all {len(man)} datasets: {'; '.join(transforms)}. Copies of the "
+                      "manifests: docs/generated/manifests/.", {"italic": True}))]
+        nh = paras_h(note, 11.54, size=10, line=1.2)
+        note_y = 6.74 - nh                              # the note ends just above the footer
+        card_h = (note_y - 0.12 - 1.68 - 0.15) / 2
+        for k, m in enumerate(man):
+            bx, by = 0.90 + (k % 2) * 5.86, 1.68 + (k // 2) * (card_h + 0.15)
+            add_card(sl, bx, by, 5.68, card_h)
+            x, y, w, h = bx + 0.22, by + 0.16, 5.24, card_h - 0.28
+            fl, t0, t1 = m["files"][0], m["extract_started_at_utc"], m["extract_finished_at_utc"]
+            add_text(sl, x, y, w, h, [
+                para(B(m["dataset"]), size=12.5, line=1.2),
+                para(B("Source: "), f"{m['source_system']}, {m['source_object']}", before=4),
+                para(B("Extract: "), M(m["extract_query"], 9)),
+                para(B("Extracted: "), f"{t0[:10]} {t0[11:19]} → {t1[11:19]} UTC"),
+                para(B("File: "), M(fl["s3_key"], 9)),
+                para(f"{fl['format']} · {fl['bytes']:,} bytes · MD5 ", M(fl["md5"], 9)),
+                para(B("Rows: "), f"Step 2 {m['row_count_step2_baseline']:,} · at extract {m['row_count_in_source_at_extract']:,}"
+                     f" · extracted {m['row_count_extracted']:,} · in S3 {m['row_count_in_s3']:,} · "
+                     f"{'match' if m['counts_match_baseline'] else 'MISMATCH'}"),
+            ], size=10, before=2, line=1.2)
+        add_text(sl, 0.9, note_y, 11.54, nh, note, size=10, color=GRAY, line=1.2)
+        return sl
 
-    # 1 ---------------------------------------------------------------- title
-    s = k.slide(dark=True)
-    k.text(s, 0.8, 0.75, 11, 0.4, COURSE.upper(), size=14, color=SKY, bold=True)
-    k.text(s, 0.8, 1.75, 11.7, 1.2, "Weather, Docks & Demand", size=54, bold=True, color=WHITE, font=HEAD)
-    k.text(s, 0.8, 2.95, 11.0, 0.9, "An ELT pipeline for Boston's Bluebikes: trips × GBFS stations × NOAA weather, Q3 2026",
-           size=22, color=SKY)
-    stages = [("Sources", "PostgreSQL · MongoDB"), ("Bronze", "S3 raw/"), ("Silver", "Spark → Iceberg"),
-              ("Gold", "curated Iceberg"), ("Serve", "Glue · Athena")]
-    for i, (a, b) in enumerate(stages):
-        x = 0.8 + i * 2.45
-        k.circle(s, x + 0.55, 4.35, 0.8, str(i + 1), fill=AMBER if i == 4 else BLUE, size=20)
-        if i < 4:
-            k.arrow(s, x + 1.45, 4.75, x + 2.9, 4.75, color=SKY)
-        k.text(s, x, 5.25, 1.9, 0.4, a, size=16, bold=True, color=WHITE, align=PP_ALIGN.CENTER)
-        k.text(s, x, 5.6, 1.9, 0.4, b, size=12, color=SKY, align=PP_ALIGN.CENTER)
-    k.text(s, 0.8, 6.5, 11, 0.4, f"{AUTHORS} · December 2026", size=16, color=WHITE)
-    k.notes(s, "Project 2: a custom ELT pipeline over three public datasets, from source databases to Athena.")
+    def app_sql(self, src):
+        size, avail, width = 8, 4.3, 5.24
+        char_w = text_w("M", size, MONO)               # Courier New: every character has the same width
+        per = int(width / char_w) - 1
+        line_h = round(size * 1.15, 1) / 72
+        items = []                                      # (kind, text, query, height, hanging indent)
+        for q in self.d.serve["queries"]:
+            items.append(("head", f"{q['name']} · {q['bq']}", q["name"], 0.24, 0.0))
+            for raw in q["sql"].splitlines():
+                if raw.strip():
+                    text = condense(raw)
+                    lines, hang = code_lines(text, per)
+                    items.append(("code", text, q["name"], lines * line_h, hang * char_w))
+            items.append(("gap", "", q["name"], 0.09, 0.0))
+        columns, cur, used = [], [], 0.0
+        for item in items:
+            kind, _, name, hgt, _ = item
+            if kind == "gap" and not cur:
+                continue
+            if cur and used + hgt > avail:
+                columns.append(cur)
+                cur, used = [], 0.0
+                if kind == "gap":
+                    continue
+                if kind == "code":
+                    cur, used = [("head", f"{name} (continued)", name, 0.24, 0.0)], 0.24
+            cur.append(item)
+            used += hgt
+        if cur:
+            columns.append(cur)
+        pairs = [columns[i:i + 2] for i in range(0, len(columns), 2)]
+        slides = []
+        for p_i, cols in enumerate(pairs):
+            sl = self.T.clone_frame(src, "APPENDIX B", f"Saved Query SQL ({p_i + 1} of {len(pairs)})")
+            for c_i, col in enumerate(cols):
+                x, y, w, h = add_card(sl, 0.90 + c_i * 5.86, 1.68, 5.68, 4.70)
+                paras = []
+                for kind, text, _, _, hang in col:
+                    if kind == "head":
+                        paras.append(para(B(text, color=NAVY), size=10, before=0 if not paras else 4, line=1.3))
+                    elif kind == "gap":
+                        paras.append(para(" ", size=4, before=0, line=1.0))
+                    else:
+                        paras.append(para(M(text, size, color=INK), size=size, before=0, line=1.15, hang=hang))
+                add_text(sl, x, y, w, h, paras)
+            slides.append(sl)
+        add_text(slides[-1], 0.9, 6.47, 11.54, 0.3, [para(("Exactly the SQL stored in Athena, with alignment spaces "
+                 "condensed. Source files: pipeline/sql/; the run's copy: results/athena/saved_queries.sql.",
+                 {"italic": True}))], size=10.5, color=GRAY)
+        return slides
 
-    # 2 ---------------------------------------------------------------- executive summary
-    s = k.slide()
-    k.header(s, "★", "Executive summary",
-             "Rain is the biggest demand swing we measured; a handful of stations carry the peak-day pressure")
-    stats = [
-        (pct(wk_heavy["pct_trips_vs_dry"]), "weekday trips on heavy-rain days vs. dry weekdays", TEAL),
-        (pct(we_heavy["pct_trips_vs_dry"]), "weekend & holiday trips on heavy-rain days vs. dry ones", TEAL),
-        (f"{hi_turn:.1f}×", f"daily dock turnover at {short_name(top_turn['station_name'])} on good riding days", AMBER),
-        (signed(top_fill["avg_daily_net_flow"]), f"bikes a day piling up at {short_name(top_fill['station_name'])} on good riding days", AMBER),
-    ]
-    for i, (big, label, col) in enumerate(stats):
-        k.stat(s, 0.6 + i * 3.07, 1.8, 2.85, 2.25, big, label, color=col)
-    k.text(s, 0.6, 4.3, 5.9, 0.4, "The pipeline", size=18, bold=True, color=NAVY)
-    k.text(s, 0.6, 4.75, 5.9, 1.9, [
-        f"{trips_total:,} trips, {n_stations} GBFS stations and {n_days} NOAA days bootstrapped into PostgreSQL and MongoDB",
-        "Bronze → silver → gold on S3 with Spark and Apache Iceberg; five saved Athena queries answer the BQs",
-        f"S3, Glue and Athena run locally on Floci; one docker compose up runs it all; {passed} of {len(checks)} checks pass",
-    ], size=14, bullets=True)
-    k.text(s, 6.85, 4.3, 5.9, 0.4, "The answers", size=18, bold=True, color=NAVY)
-    k.text(s, 6.85, 4.75, 5.9, 1.9, [
-        f"BQ1: wet days cost {'every' if all_wet_drop else 'nearly every'} municipality demand; per dock, "
-        f"{most['region_name']} ({pct(most['pct_change_wet_vs_dry'])}) is the most rain-sensitive, "
-        f"{least['region_name']} ({pct(least['pct_change_wet_vs_dry'])}) the least",
-        f"BQ2: on good days the busiest docks turn over {lo_turn:.0f}–{hi_turn:.0f}× a day; "
-        f"{short_name(top_fill['station_name'])} fills while {short_name(top_empty['station_name'])} empties",
-    ], size=14, bullets=True)
-    k.footer(s, source=d.engine_note)
+    def app_checks(self, src):
+        T, v = self.T, self.d.valid
+        names = {"bluebikes_trips": "Trips", "gbfs_station_information": "GBFS stations",
+                 "gbfs_system_regions": "GBFS regions", "noaa_daily_weather": "NOAA weather"}
+        def frames(title, chunks):
+            """One slide per chunk of rows, each with a full-width card; yields (slide, rows, content area)."""
+            for i, chunk in enumerate(chunks):
+                sl = T.clone_frame(src, "APPENDIX C", title + (f" ({i + 1} of {len(chunks)})" if len(chunks) > 1 else ""))
+                slides.append(sl)
+                yield sl, chunk, add_card(sl, 0.90, 1.68, 11.54, 4.70)
 
-    # 3 ---------------------------------------------------------------- datasets
-    s = k.slide()
-    k.header(s, "1", "Three public datasets and their join keys",
-             "Bike-share option 1 plus a third dataset, NOAA daily weather, joined on calendar date")
-    cards = [
-        ("Bluebikes trip history", "hubway-data S3 bucket · monthly zipped CSV", [
-            "Q3 2026: Jul, Aug, Sep files", f"{trips_total:,} trips, 13 columns",
-            "start/end station code, times, bike type, member vs. casual"]),
-        ("GBFS station_information", "gbfs.lyft.com · nested JSON feed", [
-            f"{n_stations} stations; short_name, capacity, region_id, lat/lon",
-            "nested rental_uris object; rental_methods array",
-            "+ system_regions.json: region_id → municipality"]),
-        ("NOAA GHCN-Daily (3rd dataset)", "NCEI Access Data Service · JSON", [
-            f"Boston Logan USW00014739, {n_days} days", "precipitation, max/min temperature, wind, weather flags",
-            "padded string values; flags only on days observed"]),
-    ]
-    for i, (title, src, lines) in enumerate(cards):
-        x = 0.6 + i * 4.13
-        k.box(s, x, 1.8, 3.9, 3.15, fill=SKY)
-        k.text(s, x + 0.2, 1.95, 3.5, 0.45, title, size=17, bold=True, color=NAVY)
-        k.text(s, x + 0.2, 2.4, 3.5, 0.35, src, size=12, color=MUTED, italic=True)
-        k.text(s, x + 0.2, 2.85, 3.5, 2.0, lines, size=14, bullets=True)
-    keys = [("Trips ↔ GBFS", "trip start/end_station_id = GBFS short_name (after trim + upper-case)"),
-            ("GBFS ↔ regions", "station region_id = system_regions region_id"),
-            ("Trips ↔ NOAA", "local calendar date of started_at = weather DATE")]
-    k.text(s, 0.6, 5.2, 6, 0.4, "Join keys", size=18, bold=True, color=NAVY)
-    for i, (a, b) in enumerate(keys):
-        x = 0.6 + i * 4.13
-        k.box(s, x, 5.65, 3.9, 0.95, fill=WHITE, line=LINE)
-        k.text(s, x + 0.15, 5.7, 3.6, 0.85, [[(a + "  ", {"bold": True, "color": BLUE}), (b, {})]], size=13,
-               anchor=MSO_ANCHOR.MIDDLE)
-    k.footer(s)
+        slides = []
+        rows = [[names.get(r["dataset"], r["dataset"]), r["stage"], f"{r['count']:,}", r["note"]] for r in v["counts"]]
+        col_w, head = [1.3, 4.0, 0.95, 4.85], ["Dataset", "Stage", "Count", "Note"]
+        for sl, chunk, (x, y, w, h) in frames("Row Counts at Every Stage", pages(rows, col_w, 10, 0.24, 4.3, head)):
+            add_table(sl, x, y, col_w, head, chunk, size=10, row_h=0.24, align=[L, L, R, L], max_h=h)
+        keys = v["key_checks"]
+        rows = [[kc["table"].replace("lake.", ""), kc["key"], kc["filter"] or "–", f"{kc['rows']:,}", kc["null_keys"],
+                 "–" if kc["duplicate_keys"] is None else kc["duplicate_keys"], kc["result"], kc["note"]] for kc in keys]
+        col_w = [2.65, 1.95, 1.5, 0.8, 0.55, 0.6, 0.62, 2.43]
+        head = ["Table", "Key", "Filter", "Rows", "Nulls", "Dupes", "Result", "Note"]
+        title = f"Key Checks: {sum(kc['result'] == 'PASS' for kc in keys)} of {len(keys)} Pass"
+        for sl, chunk, (x, y, w, h) in frames(title, pages(rows, col_w, 9.5, 0.22, 4.3, head)):
+            add_table(sl, x, y, col_w, head, chunk, size=9.5, row_h=0.22, align=[L, L, L, R, R, R, C, L], max_h=h)
+        recon = v["reconciliation"]
+        shows = {"SUM(daily.total_trips)": "the daily table counts every study-period trip exactly once",
+                 "SUM(station_day.departures)": "each matched departure lands in exactly one station-day",
+                 "SUM(station_day.arrivals)": "the same for arrivals",
+                 "SUM(daily.trips_from_gbfs_stations)": "the two gold aggregates agree with each other",
+                 "station_day rows": "the station-day grid is complete: zero-filled, no gaps",
+                 "daily rows": "one row for every day of the study period"}
+        rows = [[r["check"], f"{r['left']:,}", f"{r['right']:,}", r["result"],
+                 next((t for k, t in shows.items() if r["check"].startswith(k)), "")] for r in recon]
+        col_w, head = [4.65, 1.05, 1.05, 0.8, 3.55], ["Check (left = right)", "Left", "Right", "Result", "What it shows"]
+        title = f"Reconciliation Checks: {sum(r['result'] == 'PASS' for r in recon)} of {len(recon)} Pass"
+        for sl, chunk, (x, y, w, h) in frames(title, [rows]):
+            th = add_table(sl, x, y, col_w, head, chunk, size=10.5, row_h=0.34, align=[L, R, R, C, L], max_h=h - 0.6)
+            add_text(sl, x, y + th + 0.18, w, 0.42, [para((
+                "Each check computes the same quantity two independent ways; Step 6 stops the pipeline with a "
+                f"non-zero exit code if any of the {len(self.checks)} key and reconciliation checks fails.",
+                {"italic": True}))], size=11, color=GRAY, line=1.25)
+        return slides
 
-    # 4 ---------------------------------------------------------------- business questions
-    s = k.slide()
-    k.header(s, "1", "Two business questions that need all three datasets",
-             "Demand comes from trips, capacity and municipality from GBFS, conditions from NOAA")
-    bq = [
-        ("BQ1 · Weather sensitivity", "How much does wet or extreme weather reduce Bluebikes demand, and which municipalities "
-         "lose the most rides per dock on wet days compared with dry days?",
-         [("Trips", "departures per station per day, member vs. casual"), ("GBFS", "dock capacity and municipality of each station"),
-          ("NOAA", "dry / light rain / heavy rain; temperature band")]),
-        ("BQ2 · Peak-day station pressure", "On good riding days (dry, high 65–89 °F), which stations have the highest dock turnover "
-         "and the largest net imbalance — and should be prioritized for rebalancing or expansion?",
-         [("Trips", "departures and arrivals per station per day"), ("GBFS", "capacity (per-dock metrics), name, municipality"),
-          ("NOAA", "identifies the good riding days")]),
-    ]
-    for i, (title, q, needs) in enumerate(bq):
-        x = 0.6 + i * 6.2
-        k.box(s, x, 1.8, 5.95, 4.75, fill=SKY)
-        k.text(s, x + 0.25, 1.95, 5.45, 0.5, title, size=20, bold=True, color=NAVY)
-        k.text(s, x + 0.25, 2.5, 5.45, 1.5, q, size=16, italic=True)
-        for jdx, (ds, what) in enumerate(needs):
-            y = 4.15 + jdx * 0.75
-            k.box(s, x + 0.25, y, 1.05, 0.5, fill=[BLUE, NAVY, TEAL][jdx])
-            k.text(s, x + 0.25, y, 1.05, 0.5, ds, size=13, bold=True, color=WHITE, align=PP_ALIGN.CENTER,
-                   anchor=MSO_ANCHOR.MIDDLE)
-            k.text(s, x + 1.45, y, 4.25, 0.5, what, size=14, anchor=MSO_ANCHOR.MIDDLE)
-    k.footer(s)
+    def app_run(self, src):
+        sl = self.T.clone_frame(src, "APPENDIX D", "Pipeline Run and Verification")
+        roles = {"postgres": "Trips source system", "mongo": "GBFS and NOAA source system",
+                 "floci": "S3, Glue, Athena, STS on :4566", "floci-duck": "DuckDB engine for Floci's Athena",
+                 "pipeline": "Runs Steps 2–7 (PySpark, Iceberg)"}
+        services = re.findall(r"image:\s*(\S+)\s*\n\s*container_name:\s*(\S+)", self.d.compose)
+        rows = [[[(cname.replace("bluebikes-", ""), {"font": MONO, "size": 10})], [(img, {"font": MONO, "size": 9})],
+                 roles.get(cname.replace("bluebikes-", ""), "")] for img, cname in services]
+        col_w, head = [1.05, 2.3, 2.41], ["Service", "Image", "Role"]
+        card_h = 0.55 + row_heights([head], col_w, 10, 0.27, bold=True)[0] + table_height(rows, col_w, 10, 0.27) + 0.16
+        x, y, w, h = add_card(sl, 0.90, 1.68, 6.2, card_h, heading="Containers (docker-compose.yml)")
+        add_table(sl, x, y, col_w, head, rows, size=10, row_h=0.27, max_h=h)
+        ty = 1.68 + card_h + 0.15
+        x, y, w, h = add_card(sl, 0.90, ty, 6.2, 6.38 - ty, heading="Step run times, recorded run")
+        tags = {"pipeline.preflight": "Preflight", "pipeline.step2_bootstrap_sources": "Step 2 sources",
+                "pipeline.step3_extract_load": "Step 3 bronze", "pipeline.step4_clean": "Step 4 silver",
+                "pipeline.step5_integrate": "Step 5 gold", "pipeline.step6_validate": "Step 6 checks",
+                "pipeline.step7_serve": "Step 7 Athena"}
+        mins, secs = divmod(self.run_secs, 60)
+        steps = self.d.timings
+        tw = [(w - 0.85) / len(steps)] * len(steps) + [0.85]
+        th = add_table(sl, x, y, tw, [[(tags.get(r["module"], r["step"].split("|")[0].strip()), {"size": 9.5})]
+                                      for r in steps] + ["Total"],
+                       [[f"{int(r['seconds'])} s" for r in steps] + [[(f"{mins} min {secs} s", {"bold": True})]]],
+                       size=10, row_h=0.3, align=[C] * (len(steps) + 1), max_h=h)
+        slow = max(steps, key=lambda r: int(r["seconds"]))
+        add_text(sl, x, y + th + 0.14, w, h - th - 0.14, [para(
+            f"{slow['step'].split('|')[0].strip()} ({STEP_LABELS.get(slow['module'], 'the slowest step')}) takes the "
+            f"longest: {int(slow['seconds'])} of {self.run_secs} s. The run started "
+            f"{steps[0]['started_utc'][:16].replace('T', ' ')} UTC; the Pipeline Architecture slide (Step 1) describes "
+            "each step.")], size=10.5, color=GRAY, line=1.25)
+        x, y, w, h = add_card(sl, 7.25, 1.68, 5.19, 4.70, heading="How the results were verified")
+        when = self.d.timings[0]["started_utc"][:10] if self.d.timings else self.d.bronze["load_date"]
+        rerun = any(m["objects_replaced_in_prefix"] for m in self.d.bronze["manifests"])
+        add_text(sl, x, y, w, h, [
+            bullet(f"{when}: one run from empty volumes and a same-day re-run" + (" (the recorded one)" if rerun else "")
+                   + "; both exited 0 with identical counts and query results"),
+            bullet(f"{self.passed} of {len(self.checks)} validation checks pass; any failure stops the run with a "
+                   "non-zero exit code"),
+            bullet("Athena's results (DuckDB inside Floci) match Spark SQL on the same gold tables, cell by cell"),
+            bullet("An emulator shows the code is correct, not how fast or cheap it would be on real AWS"),
+            para(B("Next steps", color=NAVY), size=14, before=14),
+            bullet("Snapshot GBFS daily so station attributes match each trip date"),
+            bullet("Extend to a full year for winter and shoulder seasons"),
+            bullet("Hourly weather and hourly net flow for rebalancing schedules"),
+            bullet("Map unassigned stations to municipalities with a boundary file"),
+            bullet("Schedule the pipeline and alert on the validation checks"),
+        ], size=11, before=5, line=1.25)
+        return sl
 
-    # 5 ---------------------------------------------------------------- pipeline plan
-    s = k.slide()
-    k.header(s, "1", "Pipeline plan: medallion layers, one compose file",
-             "Everything runs in containers, with AWS emulated locally by Floci; every run is a full, idempotent refresh")
-    flow = [("Public sources", "cached in data/downloads"), ("Source systems", "PostgreSQL 16 · MongoDB 7"),
-            ("Bronze", "S3 raw/ prefix per dataset and day"), ("Silver", "Spark → Iceberg (clean)"),
-            ("Gold", "Iceberg (curated)"), ("Serve", "Glue catalog · Athena")]
-    bw = 1.8
-    step = (W - 1.2 - bw) / (len(flow) - 1)          # six boxes spread across the 0.6" side margins
-    for i, (a, b) in enumerate(flow):
-        x = 0.6 + i * step
-        k.box(s, x, 1.85, bw, 1.25, fill=NAVY if i in (3, 4) else SKY)
-        k.text(s, x + 0.08, 1.92, bw - 0.16, 0.45, a, size=15, bold=True, color=WHITE if i in (3, 4) else NAVY,
-               align=PP_ALIGN.CENTER)
-        k.text(s, x + 0.08, 2.38, bw - 0.16, 0.65, b, size=12, color=WHITE if i in (3, 4) else INK, align=PP_ALIGN.CENTER)
-        if i < len(flow) - 1:
-            k.arrow(s, x + bw + 0.02, 2.47, x + step - 0.02, 2.47)
-    plan = [
-        ["Orchestration", "docker compose up: databases and Floci start, health checks pass, then one container runs Steps 2→7"],
-        ["AWS services", "Floci 2.6.0 local emulator: S3, Glue Data Catalog, Athena (DuckDB engine) and STS, no AWS account"],
-        ["Bronze format", "trips as gzip CSV (COPY … TO STDOUT); Mongo collections as JSON Lines; _manifest.json per load"],
-        ["Idempotency", "today's raw/ prefix is cleared before fixed-name files are written; Iceberg tables CREATE OR REPLACE"],
-        ["Compute & tables", "PySpark 3.5 (local mode) + Apache Iceberg 1.10, format v2, Parquet/Snappy (Athena-readable)"],
-        ["Catalog & serving", "Iceberg GlueCatalog registers bluebikes_silver / bluebikes_gold; five saved Athena queries read gold"],
-    ]
-    k.table(s, 0.6, 3.45, [2.3, 9.83], ["Concern", "Plan"], plan, size=13, row_h=0.43, bold_col0=True)
-    k.footer(s)
-
-    # 6 ---------------------------------------------------------------- source systems
-    s = k.slide()
-    k.header(s, "2", "Source systems matched to each format",
-             "Tabular CSV goes to a relational database; JSON documents go to a document store")
-    k.card(s, 0.6, 1.8, 6.1, 2.25, "PostgreSQL 16 · Bluebikes trips", [
-        "Fixed 13-column tabular data → typed relational table public.trips",
-        "COPY … HEADER MATCH rejects a file whose header drifts from the schema",
-        "SQL COUNT(*) gives an exact, cheap baseline"], size=14)
-    k.card(s, 0.6, 4.25, 6.1, 2.3, "MongoDB 7 · GBFS stations, regions and NOAA weather", [
-        "JSON stays JSON: nested objects and arrays kept exactly as published",
-        "Schema-flexible: NOAA weather flags appear only on days they occurred",
-        "Third dataset reuses MongoDB: same format family as GBFS"], size=14)
-    # PostgreSQL objects are shown as schema.table, MongoDB ones as database.collection
-    rows = [[name, v["object"].split(".", 1)[-1] if v["source_system"].startswith("PostgreSQL") else v["object"],
-             f"{v['count']:,}"] for name, v in d.baseline["datasets"].items()]
-    k.text(s, 7.0, 1.8, 5.7, 0.4, "Baseline counts (Step 2)", size=18, bold=True, color=NAVY)
-    k.table(s, 7.0, 2.3, [2.3, 2.45, 0.95], ["Dataset", "Source object", "Count"], rows,
-            size=12, row_h=0.45, align=[PP_ALIGN.LEFT, PP_ALIGN.LEFT, PP_ALIGN.RIGHT])
-    pf = d.baseline["datasets"]["bluebikes_trips"]["per_file"]
-    k.text(s, 7.0, 4.75, 5.7, 1.6, [f"{p['file']}: {p['rows_loaded']:,} rows" for p in pf] +
-           ["GBFS snapshot " + d.baseline["datasets"]["gbfs_station_information"]["details"]["feed_last_updated_utc"][:16].replace("T", " ") + " UTC"],
-           size=13, color=MUTED, bullets=True, space_after=2)
-    k.footer(s)
-
-    # 7 ---------------------------------------------------------------- bronze
-    s = k.slide()
-    k.header(s, "3", "Bronze: an untouched, idempotent copy in S3",
-             "One Python step extracts every dataset with no transformation and proves the counts match")
-    k.box(s, 0.6, 1.8, 6.2, 2.45, fill=NAVY)
-    load_date = d.bronze["load_date"]
-    k.text(s, 0.8, 1.9, 5.9, 2.3, [f"s3://{d.bucket}/  (Floci S3)" if d.on_floci else f"s3://{d.bucket}/"] + [
-        f"  raw/{m['dataset']}/{load_date}/" for m in d.bronze["manifests"]] +
-        ["      <data file> + _manifest.json", "  warehouse/       Iceberg silver + gold", "  athena-results/  query output"],
-        size=12, color=WHITE, font=MONO, space_after=1)
-    rows = [[m["dataset"], f"{m['row_count_step2_baseline']:,}", f"{m['row_count_in_s3']:,}",
-             "yes" if m["counts_match_baseline"] else "NO"] for m in d.bronze["manifests"]]
-    k.table(s, 7.1, 1.8, [2.55, 1.25, 1.25, 0.6], ["Dataset", "Step 2", "In S3", "Match"], rows, size=12, row_h=0.45,
-            align=[PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT, PP_ALIGN.CENTER])
-    replaced = [m["objects_replaced_in_prefix"] for m in d.bronze["manifests"]]
-    k.card(s, 0.6, 4.5, 6.2, 2.05, "Manifest per dataset and day", [
-        "source system + object, extract query, extract start/finish (UTC)",
-        "file name, S3 key, format, bytes, MD5, rows",
-        "Step 2 baseline vs. source-at-extract vs. rows re-counted in S3"], size=14)
-    in_prefix = list(d.bronze["objects_in_prefix"].values())
-    if any(replaced) and len(set(replaced)) == 1 and len(set(in_prefix)) == 1:
-        idem = (f"Evidence from this run: each of the {len(replaced)} prefixes had its {replaced[0]} existing objects "
-                f"replaced; every prefix still holds exactly {in_prefix[0]}")
-    elif any(replaced):
-        idem = (f"Evidence from this run: {sum(replaced)} existing objects replaced; objects per prefix now: "
-                + ", ".join(map(str, in_prefix)))
-    else:
-        idem = "First load of the day: nothing to replace (a same-day re-run replaces the 2 objects per prefix)"
-    k.card(s, 7.1, 4.5, 5.63, 2.05, "Safe to run twice the same day", [
-        "Prefix raw/<dataset>/<today>/ is emptied, then fixed file names are written",
-        idem], size=14)
-    k.footer(s)
-
-    # 8 ---------------------------------------------------------------- cleaning
-    s = k.slide()
-    t = d.clean["bluebikes_trips"]
-    st = d.clean["gbfs_station_information"]
-    wx = d.clean["noaa_daily_weather"]
-    casts = sum(sum(v["cast_failures"].values()) for v in d.clean.values())
-    ncols = sum(len(v["cast_failures"]) for v in d.clean.values())
-    k.header(s, "4", "Silver: typed, flattened, normalized, de-duplicated",
-             "Spark reads the raw S3 files with explicit schemas and writes six Iceberg tables")
-    child = {kk.split(".")[-1]: v for kk, v in st["child_tables"].items()}
-    ch0 = d.valid["traces"]["chosen"]
-    raw_code, clean_code = ch0["station_short_name_raw"], ch0["station_short_name_clean"]
-    where = ("trailing space" if raw_code.endswith(" ") else "leading space" if raw_code.startswith(" ") else "whitespace")
-    st_changed = sum(st["keys_changed_by_normalization"].values())
-    panels = [
-        ("Explicit types", [f"All-string read schemas, then explicit casts to TIMESTAMP_NTZ, DATE, DOUBLE, INT, BOOLEAN",
-                            f"{casts} cast failures across {ncols} typed columns",
-                            f"Header must match the schema; unexpected JSON fields: none"]),
-        ("Nested JSON", ["rental_uris {android, ios} → rental_uri_android / rental_uri_ios",
-                         f"rental_methods[] → station_rental_methods ({child.get('station_rental_methods', 0):,} rows)",
-                         f"eightd_station_services[] → child table ({child.get('station_eightd_services', 0)} rows: arrays empty)"]),
-        ("Join-key normalization", [
-            f"Strip diacritics, remove whitespace, upper-case: '{raw_code}' ({where}) → '{clean_code}'",
-            f"Changed {t['keys_changed_by_normalization']['start_station_id']:,} trip starts, "
-            f"{t['keys_changed_by_normalization']['end_station_id']:,} trip ends, {st_changed} GBFS "
-            f"station{'' if st_changed == 1 else 's'}",
-            f"{t['numeric_only_station_codes']} numeric-only codes → no zero-padding; USW00014739 kept as text"]),
-        ("Duplicates and flags", [
-            f"ride_id duplicates removed: {t['duplicate_key_rows_removed']}; exact duplicate rows: {t['exact_duplicate_rows']}",
-            f"Logical duplicates flagged: {t['probable_duplicates_flagged']}; station / weather key duplicates: 0",
-            f"Flagged, kept: {t['duration_outliers_flagged']:,} trips > 24 h; {t['rows_outside_study_period']} started "
-            f"before the quarter"]),
-    ]
-    for i, (title, lines) in enumerate(panels):
-        x, y = 0.6 + (i % 2) * 6.2, 1.8 + (i // 2) * 2.45
-        k.card(s, x, y, 5.95, 2.25, title, lines, size=14)
-    k.footer(s, source=f"Silver tables: trips ({t['clean_rows']:,}), stations ({st['clean_rows']}), "
-                       f"station_rental_methods, station_eightd_services, regions, weather_daily ({wx['clean_rows']})")
-
-    # 9 ---------------------------------------------------------------- join failures
-    s = k.slide()
-    st_s, st_e, tw, sr = j["trips_to_gbfs_start"], j["trips_to_gbfs_end"], j["trips_to_weather"], j["stations_to_regions"]
-    codes = ", ".join(c["station_code"] for c in st_s["top_codes_not_in_gbfs"][:3])
-    k.header(s, "5", "Integration: what fails to join, and why",
-             f"{st_s['trip_rows_matched'] / j['total_trips']:.1%} of trips match a GBFS start station; "
-             f"{tw['trip_rows_matched'] / j['total_trips']:.3%} match a weather day")
-    warehouse = next((c for c in st_s["top_codes_not_in_gbfs"]
-                      if "warehouse" in (c.get("name_in_trip_file") or "").lower()), None)
-    start_types = st_s["trip_rows_null_station_id_by_bike_type"]
-    end_types = st_e["trip_rows_null_station_id_by_bike_type"]
-    start_reason = ("No start station: e-bikes unlocked away from a dock (all are e-bikes)"
-                    if set(start_types) == {"electric_bike"} else
-                    "No start station: " + ", ".join(f"{v:,} {kk.replace('_', ' ')}s" for kk, v in start_types.items()))
-    end_reason = (f"No end station: {end_types.get('electric_bike', 0):,} e-bikes parked off-dock, "
-                  f"{end_types.get('classic_bike', 0):,} classic bikes (likely lost or force-ended); "
-                  f"{st_e['trip_rows_null_station_id_missing_coordinates']:,} lack end coordinates")
-    rows = [
-        ["Trips → GBFS (start)", "trips", f"{st_s['trip_rows_null_station_id']:,}", start_reason],
-        ["Trips → GBFS (start)", "trips", f"{st_s['trip_rows_code_not_in_gbfs']:,}",
-         f"{st_s['distinct_codes_not_in_gbfs']} codes missing from the December snapshot: likely seasonal stations "
-         f"removed for winter ({codes})" + (f", plus the {warehouse['station_code']} warehouse" if warehouse else "")],
-        ["Trips → GBFS (end)", "trips", f"{st_e['trip_rows_null_station_id']:,}", end_reason],
-        ["Trips → GBFS (end)", "trips", f"{st_e['trip_rows_code_not_in_gbfs']:,}", "Same missing station codes as above"],
-        ["GBFS → trips", "stations", f"{st_s['gbfs_stations_with_no_trip_rows']}", "Opened after Q3 (e.g. Cambridge M32102–M32105) or not in service"],
-        ["Trips → NOAA", "trips", f"{tw['trip_rows_without_weather_day']}", "Started 2026-06-30, ended 07-01: monthly files appear to be split by end time"],
-        ["NOAA → trips", "days", f"{tw['weather_days_without_trips']}", "Every study day has trips"],
-        ["GBFS → regions", "stations", f"{sr['stations_null_region_id']}", "No region_id: newer areas (Salem, Medford) → 'Unassigned'"],
-        ["Regions → GBFS", "regions", f"{len(sr['regions_with_no_stations'])}", "Operator/legacy regions (Lyft, Motivate, 8D, Quincy, Hingham)"],
-    ]
-    k.table(s, 0.6, 1.75, [2.3, 1.15, 1.2, 7.48], ["Join", "Side", "Rows", "Hypothesized reason"], rows, size=12,
-            row_h=0.46, align=[PP_ALIGN.LEFT, PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.LEFT])
-    k.footer(s, source="Left joins keep every trip in gold.trips_enriched; *_matched flags record which joins succeeded")
-
-    # 10 --------------------------------------------------------------- curated tables
-    s = k.slide()
-    gc = d.integ["gold_row_counts"]
-    k.header(s, "5", "Gold: three curated Iceberg tables",
-             "Each table has a clear grain; saved Athena queries aggregate them to answer BQ1 and BQ2")
-    gold = [
-        ("trips_enriched", gc["trips_enriched"], "One row = one trip", "start/end station municipality and capacity from GBFS + "
-         "the NOAA weather of the trip's day; *_matched flags", "ride_id"),
-        ("station_day_weather", gc["station_day_weather"], "One row = one station × one study day",
-         "departures, arrivals, net flow and per-dock metrics, zero-filled for days without trips, plus the day's weather",
-         "(station_id, trip_date)"),
-        ("daily_weather_ridership", gc["daily_weather_ridership"], "One row = one study day",
-         "system-wide trips, rider and bike-type mix, trips per dock in service, weather category", "trip_date"),
-    ]
-    for i, (name, rows_n, grain, desc, key) in enumerate(gold):
-        x = 0.6 + i * 4.13
-        k.box(s, x, 1.8, 3.9, 4.7, fill=SKY)
-        k.text(s, x + 0.2, 1.95, 3.5, 0.45, name, size=17, bold=True, color=NAVY, font=MONO)
-        k.text(s, x + 0.2, 2.45, 3.5, 0.7, f"{rows_n:,}", size=36, bold=True, color=BLUE, font=HEAD)
-        k.text(s, x + 0.2, 3.15, 3.5, 0.4, "rows", size=13, color=MUTED)
-        k.text(s, x + 0.2, 3.6, 3.5, 0.45, grain, size=15, bold=True)
-        k.text(s, x + 0.2, 4.1, 3.5, 1.7, desc, size=14)
-        k.text(s, x + 0.2, 5.85, 3.5, 0.5, [[("Unique key: ", {"bold": True}), (key, {"font": MONO, "size": 12})]], size=13)
-    k.footer(s, source=f"Business rules: wet day ≥ 0.01 in rain; heavy rain ≥ 0.25 in; good riding day = dry and high 65–89 °F; "
-                       f"docks in service = {d.integ['docks_in_service']:,}")
-
-    # 11 --------------------------------------------------------------- row counts
-    s = k.slide()
-    c = {(r["dataset"], r["stage"][:1]): [] for r in d.valid["counts"]}
-    for r in d.valid["counts"]:
-        c[(r["dataset"], r["stage"][:1])].append(r)
-    k.header(s, "6", "Row counts reconcile from source to curated",
-             "Nothing is lost between source, raw and clean; curated differences are by design")
-
-    def first(ds, stage):
-        return f"{c[(ds, stage)][0]['count']:,}"
-    n_child = sum(st["child_tables"].values())
-    rows = [
-        ["Trips", first("bluebikes_trips", "1"), first("bluebikes_trips", "2"), first("bluebikes_trips", "3"),
-         f"{c[('bluebikes_trips', '4')][0]['count']:,} enriched · {c[('bluebikes_trips', '4')][1]['count']:,} in daily · "
-         f"{c[('bluebikes_trips', '4')][2]['count']:,} station-day departures",
-         f"{t['rows_outside_study_period']} trips started before July 1; station counts need a GBFS match"],
-        ["GBFS stations", first("gbfs_station_information", "1"), first("gbfs_station_information", "2"),
-         first("gbfs_station_information", "3") + f" (+{n_child:,} child)",
-         f"{c[('gbfs_station_information', '4')][0]['count']:,} active stations",
-         f"{st_s['gbfs_stations_with_no_trip_rows']} stations had no trips in Q3"],
-        ["GBFS regions", first("gbfs_system_regions", "1"), first("gbfs_system_regions", "2"), first("gbfs_system_regions", "3"),
-         f"{c[('gbfs_system_regions', '4')][0]['count']} region names",
-         f"{len(sr['regions_with_no_stations'])} region IDs have no stations; plus 'Unassigned'"],
-        ["NOAA weather", first("noaa_daily_weather", "1"), first("noaa_daily_weather", "2"), first("noaa_daily_weather", "3"),
-         f"{c[('noaa_daily_weather', '4')][0]['count']} days", "none"],
-    ]
-    k.table(s, 0.6, 1.8, [1.7, 1.25, 1.25, 1.75, 3.6, 2.58], ["Dataset", "Source", "Raw (S3)", "Clean", "Curated", "Difference explained"],
-            rows, size=12, row_h=0.72, align=[PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT, PP_ALIGN.LEFT, PP_ALIGN.LEFT])
-    k.text(s, 0.6, 5.65, 12.1, 0.9, [
-        "Raw counts were also re-read by Spark from S3 and equal the manifests; trip duplicates removed in cleaning: 0.",
-        "Aggregates tie out: daily totals = trips in the quarter; station-day departures = quarter trips with a GBFS start station."],
-        size=14, bullets=True)
-    k.footer(s)
-
-    # 12 --------------------------------------------------------------- key checks
-    s = k.slide()
-    k.header(s, "6", "Join keys are non-null and unique where expected",
-             "Automated checks run on every pipeline execution; any failure stops the run")
-    k.stat(s, 0.6, 1.85, 3.2, 2.3, f"{passed} / {len(checks)}", "key and reconciliation checks passed", color=TEAL, big_size=44)
-    show = [kc for kc in d.valid["key_checks"] if kc["filter"] == "" and kc["unique_expected"]]
-    rows = [[kc["table"].split(".", 1)[-1], kc["key"], f"{kc['rows']:,}", kc["null_keys"], kc["duplicate_keys"], kc["result"]]
-            for kc in show]
-    k.table(s, 4.1, 1.85, [3.2, 2.45, 1.05, 0.6, 0.65, 0.68], ["Table", "Key", "Rows", "Nulls", "Dupes", "Result"], rows,
-            size=12, row_h=0.42, align=[PP_ALIGN.LEFT, PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT, PP_ALIGN.CENTER])
-    k.text(s, 0.6, 4.45, 3.2, 2.1, ["Also checked: station key present on every GBFS-matched trip, date present on every "
-                                    "weather-matched trip, joined attributes never NULL."], size=13, color=MUTED)
-    k.footer(s)
-
-    # 13 --------------------------------------------------------------- record trace
-    s = k.slide()
-    tr = d.valid["traces"]
-    ch = tr["chosen"]
-    trip, sta, wea = tr["trip"], tr["station"], tr["weather"]
-    gte, gsd, gdw = trip["gold_trips_enriched"], sta["gold_station_day_weather"], wea["gold_daily_weather_ridership"]
-    src_w = wea["source_mongodb"]
-    k.header(s, "6", "By-hand trace: one trip, its station, its weather",
-             f"Trip {ch['ride_id']} left station '{ch['station_short_name_raw']}' on {ch['date']}; all three records meet in gold")
-    rows = [
-        ["Source system", f"PostgreSQL row: start_station_id '{trip['source_postgresql']['start_station_id']}', "
-                          f"started {trip['source_postgresql']['started_at'][:19]}",
-         f"MongoDB doc: short_name '{sta['source_mongodb']['short_name']}', capacity {sta['source_mongodb']['capacity']}, "
-         f"rental_methods {len(sta['source_mongodb']['rental_methods'])}",
-         f"MongoDB doc: DATE {src_w['DATE']}, PRCP \"{src_w['PRCP']}\", TMAX \"{src_w['TMAX']}\""],
-        ["Bronze (S3)", "same values in the trips.csv.gz line",
-         "identical JSON line in station_information.jsonl", "identical JSON line, values still space-padded"],
-        ["Silver", f"start_station_id '{trip['silver_trips']['start_station_id']}', trip_date {trip['silver_trips']['trip_date']}, "
-                   f"{trip['silver_trips']['duration_minutes']} min",
-         f"station_short_name '{sta['silver_stations']['station_short_name']}', rental_uris flattened, "
-         f"{len(sta['silver_station_rental_methods'])} child rows",
-         f"prcp_in {wea['silver_weather_daily']['prcp_in']}, tmax_f {wea['silver_weather_daily']['tmax_f']} (typed)"],
-        ["Gold", f"trips_enriched: {gte['start_region']}, capacity {gte['start_capacity']}, {gte['precip_category']}",
-         f"station_day_weather: {gsd['departures']} departures, {gsd['arrivals']} arrivals, turnover {gsd['turnover_per_dock']}/dock",
-         f"daily_weather_ridership: {int(gdw['total_trips']):,} trips, {gdw['precip_category']}, {gdw['day_type']}"],
-    ]
-    k.table(s, 0.6, 1.8, [1.65, 3.5, 3.5, 3.48], ["Stage", "Trip", "Station", "Weather day"], rows, size=12, row_h=1.0,
-            head_h=0.4, bold_col0=True)
-    k.footer(s, source="Full stage-by-stage records: docs/generated/step6_record_traces.md")
-
-    # 14 --------------------------------------------------------------- docker compose
-    s = k.slide()
-    k.header(s, "6", "One command: docker compose up",
-             "Source systems are created and bootstrapped inside the same run as the transformations")
-    services = [("postgres", "PostgreSQL 16 · healthcheck"), ("mongo", "MongoDB 7 · healthcheck"),
-                ("floci", "S3 · Glue · Athena + DuckDB")]
-    for i, (name, sub) in enumerate(services):
-        y = 1.85 + i * 1.05
-        k.box(s, 0.6, y, 2.6, 0.9, fill=SKY)
-        k.text(s, 0.7, y + 0.05, 2.4, 0.42, name, size=16, bold=True, color=NAVY, font=MONO, align=PP_ALIGN.CENTER)
-        k.text(s, 0.7, y + 0.45, 2.4, 0.38, sub, size=12, align=PP_ALIGN.CENTER)
-        k.arrow(s, 3.25, y + 0.45, 4.05, 3.0)
-    k.box(s, 4.1, 2.25, 2.6, 1.5, fill=NAVY)
-    k.text(s, 4.2, 2.4, 2.4, 0.45, "pipeline", size=16, bold=True, color=WHITE, font=MONO, align=PP_ALIGN.CENTER)
-    k.text(s, 4.2, 2.85, 2.4, 0.8, "one-shot container · run_pipeline.sh", size=12, color=SKY, align=PP_ALIGN.CENTER)
-    if d.timings:
-        labels = {"pipeline.preflight": "check Floci, credentials, bucket",
-                  "pipeline.step2_bootstrap_sources": "bootstrap PostgreSQL + MongoDB",
-                  "pipeline.step3_extract_load": "extract sources to S3 bronze",
-                  "pipeline.step4_clean": "clean with Spark → Iceberg silver",
-                  "pipeline.step5_integrate": "integrate → Iceberg gold",
-                  "pipeline.step6_validate": "validate counts, keys, traces",
-                  "pipeline.step7_serve": "Glue catalog + Athena saved queries"}
-        rows = [[r["step"].split("|")[0].strip(), labels.get(r["module"], r["step"].split("|")[-1].strip()),
-                 f"{int(r['seconds'])} s"] for r in d.timings]
-        total = sum(int(r["seconds"]) for r in d.timings)
-        k.table(s, 7.1, 1.85, [1.25, 3.55, 0.83], ["Step", "What runs", "Time"], rows, size=12, row_h=0.45,
-                align=[PP_ALIGN.LEFT, PP_ALIGN.LEFT, PP_ALIGN.RIGHT])
-        where = "on Floci" if d.timings[0].get("aws_target") == "floci" else "on AWS"
-        k.text(s, 7.1, 1.85 + 0.45 * (len(rows) + 1) + 0.1, 5.63, 0.4,
-               f"All pipeline steps: {total // 60} min {total % 60} s (run {where}, "
-               f"{d.timings[0]['started_utc'][:10]})", size=13, color=MUTED)
-    k.text(s, 0.6, 5.1, 6.2, 1.5, [
-        "service_healthy gates the pipeline on both databases and Floci",
-        "Downloads cached in ./data, evidence written to ./docs/generated",
-        "Re-running is safe: sources reload, bronze prefix replaced, tables rebuilt"], size=14, bullets=True)
-    k.footer(s)
-
-    # 15 --------------------------------------------------------------- serving
-    s = k.slide()
-    cat = d.serve["catalog"]
-    k.header(s, "7", "Serving: Glue Data Catalog and Athena saved queries",
-             "Spark's Iceberg GlueCatalog registers every table as it is written; Athena stores and runs five queries")
-    gold_tables = [t["table"] for t in cat if t["database"].endswith("gold")]
-    silver_tables = [t["table"] for t in cat if t["database"].endswith("silver")]
-    k.card(s, 0.6, 1.8, 5.0, 4.75, "Glue Data Catalog" + (" (on Floci)" if d.on_floci else ""), [
-        [("bluebikes_gold: ", {"bold": True}), (", ".join(gold_tables), {})],
-        [("bluebikes_silver: ", {"bold": True}), (", ".join(silver_tables), {})],
-        "Iceberg format v2 · Parquet/Snappy · table_type=ICEBERG in Glue",
-        "Athena reads each table through its Iceberg metadata file" + (" (Floci runs the SQL in DuckDB)" if d.on_floci else ""),
-        f"Saved queries live in workgroup {d.serve['workgroup']}; each run updates them in place and executes the "
-        "stored SQL"],
-        size=14)
-    rows = [[q["bq"], q["name"], q["title"]] for q in d.serve["queries"]]
-    k.table(s, 5.9, 1.8, [0.7, 3.5, 2.63], ["BQ", "Saved query (bluebikes_gold)", "Answers"], rows, size=12, row_h=0.78)
-    k.footer(s, source=d.engine_note)
-
-    # 16 --------------------------------------------------------------- BQ1 precip chart
-    s = k.slide()
-    k.header(s, "Q1", f"Heavy rain cuts weekday trips {pct(wk_heavy['pct_trips_vs_dry'])[1:]}, "
-                      f"weekend trips {pct(we_heavy['pct_trips_vs_dry'])[1:]}",
-             "Average trips per day by precipitation category, Q3 2026")
-    cats = ["Dry", "Light rain", "Heavy rain"]
-    cd = CategoryChartData()
-    cd.categories = cats
-    for dt in ("Weekday", "Weekend/Holiday"):
-        cd.add_series(dt, [f(precip[(dt, c_)]["avg_daily_trips"]) for c_ in cats])
-    gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.6), Inches(1.75), Inches(7.6), Inches(4.85), cd)
-    plot = k.style_chart(gf.chart, legend=True)
-    plot.gap_width, plot.overlap = 70, -5
-    plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
-    for ser, col in zip(plot.series, (BLUE, AMBER)):
-        ser.format.fill.solid()
-        ser.format.fill.fore_color.rgb = col
-    wl, we_l = precip[("Weekday", "Light rain")], precip[("Weekend/Holiday", "Light rain")]
-    k.stat(s, 8.55, 1.8, 4.18, 1.55, f"{pct(wk_heavy['pct_casual_vs_dry'])} vs {pct(wk_heavy['pct_member_vs_dry'])}",
-           "casual vs. member trips, heavy-rain weekdays", color=TEAL, big_size=30)
-    k.stat(s, 8.55, 3.5, 4.18, 1.55, f"{pct(wl['pct_trips_vs_dry'])} / {pct(we_l['pct_trips_vs_dry'])}",
-           "light rain: weekday / weekend trips", color=BLUE, big_size=30)
-    days_txt = ", ".join(f"{precip[(dt, c_)]['days']} {c_.lower()}" for dt in ("Weekday",) for c_ in cats)
-    wet_keys = [(dt, c_) for dt in ("Weekday", "Weekend/Holiday") for c_ in ("Light rain", "Heavy rain")]
-    casual_drops_more = all(f(precip[kk]["pct_casual_vs_dry"]) < f(precip[kk]["pct_member_vs_dry"]) for kk in wet_keys)
-    k.text(s, 8.55, 5.2, 4.18, 1.4, [
-        f"Members barely react to light rain on weekdays ({pct(wl['pct_member_vs_dry'], 1)})"
-        + ("; casual riders drop more in every wet category." if casual_drops_more else "."),
-        f"Weekdays: {days_txt} days."], size=13, color=MUTED)
-    k.footer(s, source=d.engine_note + " · saved query bq1_ridership_by_precip")
-
-    # 17 --------------------------------------------------------------- BQ1 region chart + heat
-    s = k.slide()
-    reg = sorted(region, key=lambda r: f(r["pct_change_wet_vs_dry"]), reverse=True)  # smallest drop first -> bottom
-    k.header(s, "Q1", f"Outer municipalities are the most rain-sensitive per dock",
-             "Drop in departures per dock on wet days (≥ 0.01 in) vs. dry days, by GBFS municipality")
-    cd = CategoryChartData()
-    cd.categories = [r["region_name"].replace(" (no region_id)", "*") for r in reg]
-    cd.add_series("Drop vs. dry days", [abs(f(r["pct_change_wet_vs_dry"])) for r in reg])
-    gf = s.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(0.6), Inches(1.7), Inches(6.9), Inches(4.95), cd)
-    plot = k.style_chart(gf.chart, num_fmt='0"%"')
-    plot.gap_width = 45
-    plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
-    k.color_points(plot.series[0], [NAVY if r["region_name"] in ("Boston", "Cambridge") else TEAL for r in reg])
-    gf.chart.value_axis.has_major_gridlines = False
-    gf.chart.value_axis.visible = False
-    by_loss = sorted(named, key=lambda r: -f(r["departures_lost_per_wet_day"]))
-    k.text(s, 7.8, 1.75, 4.93, 0.4, "Volume matters too", size=17, bold=True, color=NAVY)
-    k.text(s, 7.8, 2.2, 4.93, 0.9, [
-        f"{by_loss[0]['region_name']} loses ≈{n(by_loss[0]['departures_lost_per_wet_day'])} departures per wet day and "
-        f"{by_loss[1]['region_name']} ≈{n(by_loss[1]['departures_lost_per_wet_day'])}: smaller drops in percent, "
-        f"but on far more docks."], size=14)
-    k.text(s, 7.8, 3.2, 4.93, 0.4, "Heat also costs riders (dry days)", size=17, bold=True, color=NAVY)
-    trow = [[r["temp_band"], r["dry_days"], n(r["avg_daily_trips"]), n(r["avg_weekday_trips"])] for r in temp]
-    k.table(s, 7.8, 3.65, [2.0, 0.75, 1.1, 1.08], ["Daily high", "Days", "Trips/day", "Weekdays"], trow, size=12,
-            row_h=0.4, align=[PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT])
-    k.text(s, 7.8, 5.78, 4.93, 0.8, ["Weekdays = trips per dry weekday, which rules out the weekday/weekend mix.",
-                                     "* Unassigned = no GBFS region_id (mostly Salem, Medford)."],
-           size=11, color=MUTED, space_after=2)
-    k.footer(s, source=d.engine_note + " · saved queries bq1_region_weather_sensitivity, bq1_ridership_by_temperature")
-
-    # 18 --------------------------------------------------------------- BQ2 turnover table
-    s = k.slide()
-    title18 = (f"The top {NUMBER_WORDS.get(mass_lead, mass_lead)} turnover stations all sit on Mass Ave" if mass_lead >= 3
-               else f"The busiest docks turn over {lo_turn:.0f}–{hi_turn:.0f}× a day on good days")
-    k.header(s, "Q2", title18,
-             f"Turnover = (departures + arrivals) / docks, averaged over {turnover[0]['good_days']} good riding days "
-             f"(dry, high 65–89 °F)")
-    shown = turnover[:12]
-    rows = [[r["turnover_rank"], r["station_name"], r["region_name"], r["capacity"], f"{f(r['avg_daily_departures']):.0f}",
-             f"{f(r['turnover_per_dock_good_days']):.1f}", f"{f(r['turnover_per_dock_other_days']):.1f}"] for r in shown]
-    tshape = k.table(s, 0.6, 1.75, [0.55, 5.0, 1.6, 0.95, 1.55, 1.3, 1.18],
-                     ["#", "Station", "Municipality", "Docks", "Departures/day", "Good days", "Other days"], rows, size=12,
-                     row_h=0.37, align=[PP_ALIGN.CENTER, PP_ALIGN.LEFT, PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.RIGHT,
-                                        PP_ALIGN.RIGHT, PP_ALIGN.RIGHT])
-    for i, r in enumerate(shown, start=1):          # highlight the Mass Ave stations named in the title
-        if on_mass_ave(r["station_name"]):
-            run = tshape.table.cell(i, 1).text_frame.paragraphs[0].runs[0]
-            run.font.bold, run.font.color.rgb = True, BLUE
-    k.footer(s, source=d.engine_note + " · saved query bq2_station_turnover_good_days · blue = station on Mass Ave")
-
-    # 19 --------------------------------------------------------------- BQ2 rebalancing chart
-    s = k.slide()
-    hs = sorted(hotspots[:12], key=lambda r: f(r["net_flow_per_dock"]))       # most negative first = bottom bar
-    fills = sorted([r for r in hotspots if f(r["avg_daily_net_flow"]) > 0], key=lambda r: -f(r["avg_daily_net_flow"]))
-    empties = sorted([r for r in hotspots if f(r["avg_daily_net_flow"]) < 0], key=lambda r: f(r["avg_daily_net_flow"]))
-    title19 = (f"{street(fills[0]['station_name'])} and {street(fills[1]['station_name'])} fill; "
-               f"{street(empties[0]['station_name'])} drains" if len(fills) >= 2 and empties else "")
-    if not title19 or len(title19) > 56:
-        title19 = "Where bikes pile up and where they run out"
-    k.header(s, "Q2", title19,
-             "Average daily net flow per dock on good riding days: (arrivals − departures) / docks")
-    vals = [f(r["net_flow_per_dock"]) for r in hs]
-    cd = CategoryChartData()
-    cd.categories = [short_name(r["station_name"]) if len(short_name(r["station_name"])) <= 32
-                     else short_name(r["station_name"])[:30] + "…" for r in hs]
-    cd.add_series("Net flow per dock", vals)
-    gf = s.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(0.6), Inches(1.7), Inches(7.9), Inches(4.95), cd)
-    plot = k.style_chart(gf.chart, num_fmt='+0.00;"−"0.00')
-    plot.gap_width = 40
-    plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
-    ser = plot.series[0]
-    ser.invert_if_negative = False
-    k.color_points(ser, [AMBER if v > 0 else BLUE for v in vals])
-    va = gf.chart.value_axis                         # leave room left of the negative bars for their labels
-    span = max(vals + [0]) - min(vals + [0])
-    va.minimum_scale = min(vals + [0]) - 0.3 * span if min(vals) < 0 else 0
-    va.maximum_scale = max(vals + [0]) + 0.15 * span
-    gf.chart.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
-    va.visible = False
-    va.has_major_gridlines = False
-    k.card(s, 8.8, 1.8, 3.93, 2.3, "Fills: remove bikes",
-           [f"{short_name(r['station_name'])}: {signed(r['avg_daily_net_flow'])} bikes/day" for r in fills[:3]],
-           title_color=AMBER, size=14)
-    k.card(s, 8.8, 4.3, 3.93, 2.25, "Empties: deliver bikes",
-           [f"{short_name(r['station_name'])}: {signed(r['avg_daily_net_flow'])} bikes/day" for r in empties[:3]],
-           title_color=BLUE, size=14)
-    k.footer(s, source=d.engine_note + " · saved query bq2_rebalancing_hotspots_good_days (top 12 by |net flow| per dock)")
-
-    # 20 --------------------------------------------------------------- answers (dark)
-    s = k.slide(dark=True)
-    k.text(s, 0.6, 0.45, 12, 0.8, "Answers and recommendations", size=34, bold=True, color=WHITE, font=HEAD)
-    most_txt = ", ".join(r["region_name"] for r in most3[:-1]) + f" and {most3[-1]['region_name']}"
-    blocks = [
-        ("BQ1 · Weather", pct(we_heavy["pct_trips_vs_dry"]), "weekend & holiday trips on heavy-rain days vs. dry ones", [
-            f"Heavy rain cuts trips by {pct(wk_heavy['pct_trips_vs_dry'])[1:]} on weekdays and "
-            f"{pct(we_heavy['pct_trips_vs_dry'])[1:]} on weekends; light rain barely moves weekday demand "
-            f"({pct(wl['pct_trips_vs_dry'])})",
-            f"Per dock, {most_txt} are the most rain-sensitive ({pct(most3[0]['pct_change_wet_vs_dry'])} to "
-            f"{pct(most3[-1]['pct_change_wet_vs_dry'])}); {least['region_name']} the least "
-            f"({pct(least['pct_change_wet_vs_dry'])})",
-            "Act: use forecast heavy-rain days for maintenance and lighter rebalancing; expect the largest relative "
-            "drops in the outer municipalities"]),
-        ("BQ2 · Peak-day pressure", f"{hi_turn:.0f}×", f"daily dock turnover at {short_name(top_turn['station_name'])}", [
-            f"The busiest docks turn over {lo_turn:.0f}–{hi_turn:.0f}× a day on good days"
-            + (f"; the top {NUMBER_WORDS.get(mass_lead, mass_lead)} all sit on Mass Ave" if mass_lead >= 3 else ""),
-            f"{short_name(top_fill['station_name'])} gains {f(top_fill['avg_daily_net_flow']):.0f} bikes a day; "
-            f"{short_name(top_empty['station_name'])} loses {abs(f(top_empty['avg_daily_net_flow'])):.0f}",
-            "Act: schedule good-day bike removals at the fillers, deliveries to the emptiers, and add docks at the "
-            "top-turnover stations"]),
-    ]
-    for i, (title, big, label, lines) in enumerate(blocks):
-        x = 0.6 + i * 6.2
-        k.box(s, x, 1.55, 5.95, 5.0, fill=RGBColor(0x14, 0x34, 0x5C))
-        k.text(s, x + 0.25, 1.7, 5.45, 0.5, title, size=20, bold=True, color=AMBER)
-        k.text(s, x + 0.25, 2.25, 1.85, 0.85, big, size=40, bold=True, color=WHITE, font=HEAD, anchor=MSO_ANCHOR.MIDDLE)
-        k.text(s, x + 2.15, 2.25, 3.55, 0.85, label, size=14, color=SKY, anchor=MSO_ANCHOR.MIDDLE)
-        k.text(s, x + 0.25, 3.35, 5.45, 3.05, lines, size=15, color=WHITE, bullets=True, space_after=10)
-    k.footer(s, dark=True, source=d.engine_note)
-
-    # 21 --------------------------------------------------------------- limitations
-    s = k.slide()
-    k.header(s, "!", "Limitations and next steps", "What the numbers can and cannot say")
-    missing_share = st_s["trip_rows_code_not_in_gbfs"] / j["total_trips"]
-    cool = next((r for r in temp if r["temp_band"].startswith("Cool")), None)
-    k.card(s, 0.6, 1.8, 5.95, 3.45, "Limitations", [
-        f"GBFS is a December snapshot: {missing_share:.0%} of Q3 trips start at codes missing from it (likely seasonal "
-        f"or retired stations) and drop out of per-dock metrics",
-        "One weather station (Logan) stands in for the whole service area",
-        "Summer quarter only: no snow" + (f", only {cool['dry_days']} cool dry days" if cool else ""),
-        "Weather days are not balanced across weekdays and weekends; queries compare within day type where possible",
-        "Daily net flow hides intra-day swings (morning drain, evening fill)"], size=14)
-    k.card(s, 6.75, 1.8, 5.98, 3.45, "Next steps", [
-        "Snapshot GBFS daily (or use station_status) so station attributes match each trip date",
-        "Extend to a full year to capture winter and shoulder seasons",
-        "Hourly weather and hourly net flow for rebalancing schedules",
-        "Map unassigned stations to municipalities with a boundary file (point in polygon)",
-        "Schedule the pipeline and alert on the validation checks"], size=14)
-    k.box(s, 0.6, 5.45, 12.13, 1.1, fill=PALE, line=LINE)
-    k.circle(s, 0.85, 5.67, 0.66, "✓", fill=TEAL, size=20)
-    where = "on Floci (local S3, Glue, Athena)" if d.on_floci else "on AWS (S3, Glue, Athena)"
-    status = [[("How this was verified: ", {"bold": True}),
-               (f"docker compose up {where}, from empty volumes and again the same day: identical counts and "
-                f"results, {passed} of {len(checks)} checks pass. An emulator proves correctness, not AWS speed or cost.",
-                {})]]
-    k.text(s, 1.75, 5.5, 10.8, 1.0, status, size=14, anchor=MSO_ANCHOR.MIDDLE)
-    k.footer(s)
-    return k.prs
+    # ---- assemble
+    def build(self) -> Presentation:
+        T = self.T
+        title, summary, plan, arch, setup = (self.title(T[1]), self.summary(T[2]), self.plan(T[3]),
+                                             self.architecture(T[4]), self.setup(T[5]))
+        sources, bronze, cleaning = self.sources(T[6]), self.bronze(T[7]), self.cleaning(T[8])
+        integration = self.integration(T[9])
+        validation, traces, serving = self.validation(T[10]), self.traces(T[11]), self.serving(T[12])
+        findings = self.findings(T[13])
+        appendix = self.appendix(T[14])
+        T.delete(T[0])                                  # "Delete this slide before submitting your deck."
+        order = [title, summary, plan, arch, setup, sources, bronze, cleaning, *integration, validation, traces,
+                 serving, *findings, *appendix]
+        T.reorder(order)
+        T.renumber()
+        self.fill_toc(order, [("Step 3", bronze), ("Step 7", serving), ("Step 6", validation), ("Setup", setup)])
+        T.finish(f"{CONTEXT}: DS 4300 Project 2 report", "Bluebikes ELT pipeline: trips, GBFS stations and NOAA weather")
+        return T.prs
 
 
 # ----------------------------------------------------------------------------- answers markdown
@@ -1041,10 +1841,14 @@ def find_soffice() -> str | None:
 
 def main() -> None:
     d = Data()
-    prs = build(d)
+    prs = Report(d).build()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     prs.save(OUT)
-    print(f"wrote {OUT.relative_to(ROOT)} ({len(prs.slides)} slides)")
+    print(f"wrote {OUT.relative_to(ROOT)} ({len(prs.slides)} slides, on the course template)")
+    if None in _FONTS.values():
+        print("note: Arial or Courier New is not installed, so text fit was estimated from average glyph widths")
+    for msg in WARNINGS:
+        print(f"layout warning: {msg}")
     (GEN / "business_answers.md").write_text(answers_markdown(d), encoding="utf-8")
     print("wrote docs/generated/business_answers.md")
     soffice = find_soffice()

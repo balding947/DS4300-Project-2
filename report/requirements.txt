@@ -2,3 +2,4 @@
 # The PDF export also needs LibreOffice (soffice) on the PATH or in its default install location.
 python-pptx==1.0.2
 lxml==6.0.2
+Pillow==12.1.1

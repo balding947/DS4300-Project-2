@@ -22,7 +22,8 @@ in class, so no AWS account is needed. One `docker compose up` runs everything.
   highest dock turnover and largest net imbalance between departures and arrivals — and should be
   prioritized for rebalancing or dock expansion?
 
-The final report (slide deck) is in [`report/`](report/) and the business answers in
+The final report is [`report/DS4300_Project2_Bluebikes_ELT.pdf`](report/DS4300_Project2_Bluebikes_ELT.pdf)
+(slide deck on the course template, PPTX alongside) and the business answers are in
 [docs/07_serving.md](docs/07_serving.md).
 
 ## Architecture
@@ -54,10 +55,28 @@ The pipeline uses the normal AWS APIs (boto3, Iceberg's `GlueCatalog`, Spark's S
 account ID) and the bucket `ds4300-bluebikes`; that endpoint is the only difference from real AWS. As the
 class put it, an emulator shows that the code is correct, not that it is fast or cheap.
 
+## Data access
+
+**Shared data folder: not used.** Nothing has to be downloaded by hand. Step 2 fetches the three trip files
+from the public Bluebikes bucket on the first run and caches them; the small GBFS and NOAA snapshots are
+committed. Every source file lives in `data/downloads/`:
+
+| File in `data/downloads/` | Size | How it gets there |
+|---|---|---|
+| `202607-bluebikes-tripdata.zip` | 21.4 MB | Step 2 downloads https://s3.amazonaws.com/hubway-data/202607-bluebikes-tripdata.zip (git-ignored) |
+| `202608-bluebikes-tripdata.zip` | 22.5 MB | Step 2 downloads https://s3.amazonaws.com/hubway-data/202608-bluebikes-tripdata.zip (git-ignored) |
+| `202609-bluebikes-tripdata.csv` | 132.8 MB | Step 2 downloads https://s3.amazonaws.com/hubway-data/202609-bluebikes-tripdata.csv (git-ignored) |
+| `gbfs_station_information.json` | 345 KB | committed snapshot of https://gbfs.lyft.com/gbfs/1.1/bos/en/station_information.json (2026-12-12) |
+| `gbfs_system_regions.json` | 768 B | committed snapshot of https://gbfs.lyft.com/gbfs/1.1/bos/en/system_regions.json |
+| `noaa_daily_summaries_USW00014739_2026-07-01_2026-09-30.json` | 27 KB | committed; from the NOAA NCEI Access Data Service (`dataset=daily-summaries`, station `USW00014739`) |
+
+To download the trip files yourself instead (optional), save them under these names in `data/downloads/`:
+Step 2 uses any file that is already there and does not request it again.
+
 ## How to run
 
-Requirements: Docker Desktop (≈ 6 GB RAM for Docker) and internet access on the first run. No AWS
-account or credentials.
+Requirements: Docker Desktop with about 8 GB of memory for Docker (the setting the runs were tested with)
+and internet access on the first run. No AWS account, credentials or `.env` file.
 
 ```bash
 docker compose up --build --exit-code-from pipeline
@@ -69,8 +88,9 @@ into `data/downloads/` and pulls the Floci images.
 
 * Results: Athena query results in `results/athena/`, evidence in `docs/generated/` (including
   `pipeline_run_timings.csv`, the duration of every step).
-* Rebuild the slide deck from the new results: `python report/build_report.py`
-  (needs `pip install -r report/requirements.txt`; LibreOffice for the PDF export).
+* Rebuild the slide deck from the new results: `python report/build_report.py` fills the course template
+  (`report/template/`) with them (needs `pip install -r report/requirements.txt`; LibreOffice for the PDF
+  export).
 
 ### Useful commands
 
@@ -106,7 +126,7 @@ pipeline/
   sql/                         the five saved Athena queries
 docs/                       step-by-step documentation (01-07) + generated evidence
 results/athena/             saved-query results (CSV) and the stored SQL
-report/                     slide-deck generator, PPTX and PDF
+report/                     the report deck (PDF, PPTX), its generator and the course template it fills
 data/downloads/             cached source files (trip files are git-ignored and re-downloaded)
 ```
 

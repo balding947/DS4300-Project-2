@@ -181,5 +181,5 @@ for rebalancing or dock expansion?**
   and St. Alphonsus St; prioritize dock expansion along the Mass Ave corridor.
 
 The same answers, regenerated from the latest query results, are in
-[`docs/generated/business_answers.md`](generated/business_answers.md) and on the BQ slides of the
+[`docs/generated/business_answers.md`](generated/business_answers.md) and on the Findings slides of the
 report deck (`report/DS4300_Project2_Bluebikes_ELT.pdf`).
