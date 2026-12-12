@@ -48,26 +48,26 @@ capacity — and should be prioritized for rebalancing or dock expansion?*
 ## 1.4 Initial pipeline configuration plan
 
 ```
- public sources                source systems (docker)          AWS S3 (bronze)                    Spark + Iceberg (Glue catalog)          serving
- ───────────────               ───────────────────────          ───────────────                    ─────────────────────────────          ───────
+ public sources                source systems (docker)          S3 on Floci (bronze)               Spark + Iceberg (Glue catalog)          serving
+ ───────────────               ───────────────────────          ────────────────────               ─────────────────────────────          ───────
  hubway-data trip CSVs ──► PostgreSQL 16  (bluebikes.public.trips) ──► raw/bluebikes_trips/<date>/trips.csv.gz ─┐
- GBFS station_information ─► MongoDB 7 (gbfs.station_information) ──► raw/gbfs_station_information/<date>/*.jsonl ├─► silver (clean)  ─► gold (curated) ─► Athena views
+ GBFS station_information ─► MongoDB 7 (gbfs.station_information) ──► raw/gbfs_station_information/<date>/*.jsonl ├─► silver (clean)  ─► gold (curated) ─► Athena saved queries
  GBFS system_regions ──────► MongoDB 7 (gbfs.system_regions) ───────► raw/gbfs_system_regions/<date>/*.jsonl      │   bluebikes_silver    bluebikes_gold
  NOAA daily summaries ─────► MongoDB 7 (noaa.daily_summaries) ──────► raw/noaa_daily_weather/<date>/*.jsonl ──────┘
 ```
 
 | Concern | Plan |
 |---------|------|
-| Orchestration | `docker compose up` starts PostgreSQL + MongoDB, waits for health checks, then a one-shot `pipeline` container runs Steps 2 → 7 in order (`run_pipeline.sh`). |
-| Configuration | Everything environment-driven (`.env`): `S3_BUCKET`, `AWS_REGION`, AWS credentials. Constants (study period, file list, table names) live in `pipeline/config.py`. |
+| Orchestration | `docker compose up` starts PostgreSQL, MongoDB and Floci, waits for their health checks, then a one-shot `pipeline` container runs Steps 2 → 7 in order (`run_pipeline.sh`). |
+| AWS services | [Floci](https://github.com/floci-io/floci), the free local AWS emulator used in class, serves S3, the Glue Data Catalog, Athena and STS on `http://floci:4566`. No AWS account is needed. Floci's Athena runs the SQL in a DuckDB sidecar container (`floci-duck`). |
+| Configuration | Environment variables in `docker-compose.yml`: `AWS_ENDPOINT_URL=http://floci:4566` (sends every boto3, Iceberg and S3A call to Floci), `AWS_ACCESS_KEY_ID=000000000000` (Floci reads a 12-digit key as the account ID), `S3_BUCKET`, `AWS_REGION`. Constants (study period, file list, table names) live in `pipeline/config.py`. |
 | Source downloads | Downloaded once into `./data/downloads/` and cached (never re-requested if the file exists) so we do not spam the providers. Large trip files are git-ignored; the small GBFS/NOAA snapshots are committed so graders reproduce our exact numbers. |
 | Bronze layout | `s3://$S3_BUCKET/raw/<dataset>/<date_loaded>/<file>` + `_manifest.json` per dataset/day. Trips as gzip CSV (`COPY ... TO STDOUT`), Mongo collections as JSON Lines (Extended JSON, unmodified). |
 | Idempotency | Deterministic object names; each run first deletes the `raw/<dataset>/<today>/` prefix, then rewrites it. Downstream jobs read only the latest `date_loaded`. Iceberg tables are rebuilt with `CREATE OR REPLACE`. Running twice on one day therefore never duplicates data. |
 | Compute | PySpark 3.5 (local mode) with Apache Iceberg 1.10 (`format-version=2`, Parquet/Snappy so Athena can read it). |
 | Catalog | Iceberg `GlueCatalog` → Glue databases `bluebikes_silver` (clean) and `bluebikes_gold` (curated); tables are registered in Glue automatically when written. |
-| Serving | Athena (engine v3) views in `bluebikes_gold`; results saved to `results/athena/*.csv` and included in the report. |
+| Serving | Five Athena **saved queries** (named queries) in the `primary` workgroup over `bluebikes_gold`; their results are saved to `results/athena/*.csv` and included in the report. (Floci stores saved queries but not views, so saved queries are used; the assignment allows either.) |
 | Validation | Automated row-count reconciliation (source → raw → clean → curated), key null/uniqueness checks, and a three-record trace, all written to `docs/generated/`. |
-| Offline test mode | `docker-compose.local.yml` swaps S3 for a local S3-compatible server (SeaweedFS; MinIO was the first choice, but its images are no longer available from Docker Hub) and Glue for an Iceberg Hadoop catalog, so the whole pipeline (minus Athena) can be tested without AWS credentials; the Athena SQL is then executed with Spark SQL and clearly labeled as such. |
 
 ### Pre-implementation data profiling (used to confirm suitability)
 

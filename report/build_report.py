@@ -8,7 +8,7 @@ Writes  report/DS4300_Project2_Bluebikes_ELT.pptx
         docs/generated/business_answers.md            (answers computed from the query results)
 
 Every number on the slides is read from those files - nothing is typed in by hand - so re-running
-the pipeline (e.g. in AWS mode for the Athena results) and then this script refreshes the deck.
+the pipeline and then this script refreshes the deck.
 """
 from __future__ import annotations
 
@@ -103,17 +103,17 @@ class Data:
         self.serve = load("step7_query_results.json")
         self.timings = list(csv.DictReader(open(GEN / "pipeline_run_timings.csv", encoding="utf-8"))) \
             if (GEN / "pipeline_run_timings.csv").exists() else []
-        self.views = {v["name"]: [dict(zip(v["headers"], r)) for r in v["rows"]] for v in self.serve["views"]}
-        self.is_athena = self.serve.get("mode") == "aws"
+        self.queries = {q["name"]: [dict(zip(q["headers"], r)) for r in q["rows"]] for q in self.serve["queries"]}
+        self.on_floci = bool(self.serve.get("endpoint"))   # AWS services emulated locally by Floci
+        self.bucket = self.bronze["manifests"][0]["s3_prefix"].split("/")[2]   # s3://<bucket>/raw/...
 
     @property
     def engine_note(self) -> str:
-        return ("Results: Amazon Athena views in Glue database bluebikes_gold"
-                if self.is_athena else
-                "Offline test run: Spark SQL on local Iceberg tables (rerun in AWS mode for Athena)")
+        return ("Results: Athena on Floci (local AWS emulator) · Glue database bluebikes_gold"
+                if self.on_floci else "Results: Amazon Athena · Glue database bluebikes_gold")
 
-    def view(self, name):
-        return self.views[name]
+    def query(self, name):
+        return self.queries[name]
 
 
 # ----------------------------------------------------------------------------- drawing helpers
@@ -314,11 +314,11 @@ class Deck:
 # ----------------------------------------------------------------------------- slides
 def build(d: Data) -> Presentation:
     k = Deck(d)
-    precip = {(r["day_type"], r["precip_category"]): r for r in d.view("v_bq1_ridership_by_precip")}
-    temp = d.view("v_bq1_ridership_by_temperature")
-    region = d.view("v_bq1_region_weather_sensitivity")
-    turnover = d.view("v_bq2_station_turnover_good_days")
-    hotspots = d.view("v_bq2_rebalancing_hotspots_good_days")
+    precip = {(r["day_type"], r["precip_category"]): r for r in d.query("bq1_ridership_by_precip")}
+    temp = d.query("bq1_ridership_by_temperature")
+    region = d.query("bq1_region_weather_sensitivity")
+    turnover = d.query("bq2_station_turnover_good_days")
+    hotspots = d.query("bq2_rebalancing_hotspots_good_days")
     wk_heavy, we_heavy = precip[("Weekday", "Heavy rain")], precip[("Weekend/Holiday", "Heavy rain")]
     named = [r for r in region if not r["region_name"].startswith("Unassigned")]
     most, least = min(named, key=lambda r: f(r["pct_change_wet_vs_dry"])), max(named, key=lambda r: f(r["pct_change_wet_vs_dry"]))
@@ -373,8 +373,8 @@ def build(d: Data) -> Presentation:
     k.text(s, 0.6, 4.3, 5.9, 0.4, "The pipeline", size=18, bold=True, color=NAVY)
     k.text(s, 0.6, 4.75, 5.9, 1.9, [
         f"{trips_total:,} trips, {n_stations} GBFS stations and {n_days} NOAA days bootstrapped into PostgreSQL and MongoDB",
-        "Bronze → silver → gold on S3 with Spark and Apache Iceberg; five Athena views serve the answers",
-        f"{passed} of {len(checks)} validation checks pass; one docker compose up runs it all",
+        "Bronze → silver → gold on S3 with Spark and Apache Iceberg; five saved Athena queries answer the BQs",
+        f"S3, Glue and Athena run locally on Floci; one docker compose up runs it all; {passed} of {len(checks)} checks pass",
     ], size=14, bullets=True)
     k.text(s, 6.85, 4.3, 5.9, 0.4, "The answers", size=18, bold=True, color=NAVY)
     k.text(s, 6.85, 4.75, 5.9, 1.9, [
@@ -449,7 +449,7 @@ def build(d: Data) -> Presentation:
     # 5 ---------------------------------------------------------------- pipeline plan
     s = k.slide()
     k.header(s, "1", "Pipeline plan: medallion layers, one compose file",
-             "Everything is configured through .env and runs in containers; every run is a full, idempotent refresh")
+             "Everything runs in containers, with AWS emulated locally by Floci; every run is a full, idempotent refresh")
     flow = [("Public sources", "cached in data/downloads"), ("Source systems", "PostgreSQL 16 · MongoDB 7"),
             ("Bronze", "S3 raw/ prefix per dataset and day"), ("Silver", "Spark → Iceberg (clean)"),
             ("Gold", "Iceberg (curated)"), ("Serve", "Glue catalog · Athena")]
@@ -464,12 +464,12 @@ def build(d: Data) -> Presentation:
         if i < len(flow) - 1:
             k.arrow(s, x + bw + 0.02, 2.47, x + step - 0.02, 2.47)
     plan = [
-        ["Orchestration", "docker compose up: databases start, health checks pass, then one pipeline container runs Steps 2→7"],
-        ["Configuration", "S3_BUCKET, AWS_REGION and credentials in .env; constants (study period, files, tables) in config.py"],
+        ["Orchestration", "docker compose up: databases and Floci start, health checks pass, then one container runs Steps 2→7"],
+        ["AWS services", "Floci 2.6.0 local emulator: S3, Glue Data Catalog, Athena (DuckDB engine) and STS, no AWS account"],
         ["Bronze format", "trips as gzip CSV (COPY … TO STDOUT); Mongo collections as JSON Lines; _manifest.json per load"],
         ["Idempotency", "today's raw/ prefix is cleared before fixed-name files are written; Iceberg tables CREATE OR REPLACE"],
         ["Compute & tables", "PySpark 3.5 (local mode) + Apache Iceberg 1.10, format v2, Parquet/Snappy (Athena-readable)"],
-        ["Catalog & serving", "Iceberg GlueCatalog registers bluebikes_silver / bluebikes_gold; Athena views in bluebikes_gold"],
+        ["Catalog & serving", "Iceberg GlueCatalog registers bluebikes_silver / bluebikes_gold; five saved Athena queries read gold"],
     ]
     k.table(s, 0.6, 3.45, [2.3, 9.83], ["Concern", "Plan"], plan, size=13, row_h=0.43, bold_col0=True)
     k.footer(s)
@@ -504,7 +504,7 @@ def build(d: Data) -> Presentation:
              "One Python step extracts every dataset with no transformation and proves the counts match")
     k.box(s, 0.6, 1.8, 6.2, 2.45, fill=NAVY)
     load_date = d.bronze["load_date"]
-    k.text(s, 0.8, 1.9, 5.9, 2.3, ["s3://$S3_BUCKET/"] + [
+    k.text(s, 0.8, 1.9, 5.9, 2.3, [f"s3://{d.bucket}/  (Floci S3)" if d.on_floci else f"s3://{d.bucket}/"] + [
         f"  raw/{m['dataset']}/{load_date}/" for m in d.bronze["manifests"]] +
         ["      <data file> + _manifest.json", "  warehouse/       Iceberg silver + gold", "  athena-results/  query output"],
         size=12, color=WHITE, font=MONO, space_after=1)
@@ -608,7 +608,7 @@ def build(d: Data) -> Presentation:
     s = k.slide()
     gc = d.integ["gold_row_counts"]
     k.header(s, "5", "Gold: three curated Iceberg tables",
-             "Each table has a clear grain; Athena views aggregate them to answer BQ1 and BQ2")
+             "Each table has a clear grain; saved Athena queries aggregate them to answer BQ1 and BQ2")
     gold = [
         ("trips_enriched", gc["trips_enriched"], "One row = one trip", "start/end station municipality and capacity from GBFS + "
          "the NOAA weather of the trip's day; *_matched flags", "ride_id"),
@@ -712,33 +712,36 @@ def build(d: Data) -> Presentation:
     s = k.slide()
     k.header(s, "6", "One command: docker compose up",
              "Source systems are created and bootstrapped inside the same run as the transformations")
-    for i, (name, sub) in enumerate([("postgres", "PostgreSQL 16"), ("mongo", "MongoDB 7")]):
-        y = 2.0 + i * 1.5
-        k.box(s, 0.6, y, 2.6, 1.1, fill=SKY)
-        k.text(s, 0.7, y + 0.1, 2.4, 0.45, name, size=16, bold=True, color=NAVY, font=MONO, align=PP_ALIGN.CENTER)
-        k.text(s, 0.7, y + 0.55, 2.4, 0.4, sub + " · healthcheck", size=12, align=PP_ALIGN.CENTER)
-        k.arrow(s, 3.25, y + 0.55, 4.05, 2.95)
-    k.box(s, 4.1, 2.2, 2.6, 1.5, fill=NAVY)
-    k.text(s, 4.2, 2.35, 2.4, 0.45, "pipeline", size=16, bold=True, color=WHITE, font=MONO, align=PP_ALIGN.CENTER)
-    k.text(s, 4.2, 2.8, 2.4, 0.8, "one-shot container · run_pipeline.sh", size=12, color=SKY, align=PP_ALIGN.CENTER)
+    services = [("postgres", "PostgreSQL 16 · healthcheck"), ("mongo", "MongoDB 7 · healthcheck"),
+                ("floci", "S3 · Glue · Athena + DuckDB")]
+    for i, (name, sub) in enumerate(services):
+        y = 1.85 + i * 1.05
+        k.box(s, 0.6, y, 2.6, 0.9, fill=SKY)
+        k.text(s, 0.7, y + 0.05, 2.4, 0.42, name, size=16, bold=True, color=NAVY, font=MONO, align=PP_ALIGN.CENTER)
+        k.text(s, 0.7, y + 0.45, 2.4, 0.38, sub, size=12, align=PP_ALIGN.CENTER)
+        k.arrow(s, 3.25, y + 0.45, 4.05, 3.0)
+    k.box(s, 4.1, 2.25, 2.6, 1.5, fill=NAVY)
+    k.text(s, 4.2, 2.4, 2.4, 0.45, "pipeline", size=16, bold=True, color=WHITE, font=MONO, align=PP_ALIGN.CENTER)
+    k.text(s, 4.2, 2.85, 2.4, 0.8, "one-shot container · run_pipeline.sh", size=12, color=SKY, align=PP_ALIGN.CENTER)
     if d.timings:
-        labels = {"pipeline.preflight": "check config, credentials, bucket",
+        labels = {"pipeline.preflight": "check Floci, credentials, bucket",
                   "pipeline.step2_bootstrap_sources": "bootstrap PostgreSQL + MongoDB",
                   "pipeline.step3_extract_load": "extract sources to S3 bronze",
                   "pipeline.step4_clean": "clean with Spark → Iceberg silver",
                   "pipeline.step5_integrate": "integrate → Iceberg gold",
                   "pipeline.step6_validate": "validate counts, keys, traces",
-                  "pipeline.step7_serve": "Glue catalog + Athena views" if d.is_athena else "views + queries (Spark SQL)"}
+                  "pipeline.step7_serve": "Glue catalog + Athena saved queries"}
         rows = [[r["step"].split("|")[0].strip(), labels.get(r["module"], r["step"].split("|")[-1].strip()),
                  f"{int(r['seconds'])} s"] for r in d.timings]
         total = sum(int(r["seconds"]) for r in d.timings)
         k.table(s, 7.1, 1.85, [1.25, 3.55, 0.83], ["Step", "What runs", "Time"], rows, size=12, row_h=0.45,
                 align=[PP_ALIGN.LEFT, PP_ALIGN.LEFT, PP_ALIGN.RIGHT])
+        where = "on Floci" if d.timings[0].get("aws_target") == "floci" else "on AWS"
         k.text(s, 7.1, 1.85 + 0.45 * (len(rows) + 1) + 0.1, 5.63, 0.4,
-               f"All pipeline steps: {total // 60} min {total % 60} s ({d.timings[0]['mode']} mode run, "
+               f"All pipeline steps: {total // 60} min {total % 60} s (run {where}, "
                f"{d.timings[0]['started_utc'][:10]})", size=13, color=MUTED)
-    k.text(s, 0.6, 4.75, 6.2, 1.8, [
-        "depends_on: service_healthy gates the pipeline on both databases",
+    k.text(s, 0.6, 5.1, 6.2, 1.5, [
+        "service_healthy gates the pipeline on both databases and Floci",
         "Downloads cached in ./data, evidence written to ./docs/generated",
         "Re-running is safe: sources reload, bronze prefix replaced, tables rebuilt"], size=14, bullets=True)
     k.footer(s)
@@ -746,16 +749,20 @@ def build(d: Data) -> Presentation:
     # 15 --------------------------------------------------------------- serving
     s = k.slide()
     cat = d.serve["catalog"]
-    k.header(s, "7", "Serving: Glue Data Catalog and Athena views",
-             "Spark's Iceberg GlueCatalog registers every table as it is written; Athena queries them through views")
+    k.header(s, "7", "Serving: Glue Data Catalog and Athena saved queries",
+             "Spark's Iceberg GlueCatalog registers every table as it is written; Athena stores and runs five queries")
     gold_tables = [t["table"] for t in cat if t["database"].endswith("gold")]
     silver_tables = [t["table"] for t in cat if t["database"].endswith("silver")]
-    k.card(s, 0.6, 1.8, 5.0, 4.75, "Catalog" + ("" if d.is_athena else " (offline run: local Iceberg catalog)"), [
+    k.card(s, 0.6, 1.8, 5.0, 4.75, "Glue Data Catalog" + (" (on Floci)" if d.on_floci else ""), [
         [("bluebikes_gold: ", {"bold": True}), (", ".join(gold_tables), {})],
         [("bluebikes_silver: ", {"bold": True}), (", ".join(silver_tables), {})],
-        "Iceberg format v2 · Parquet/Snappy · table_type=ICEBERG in Glue"], size=14)
-    rows = [[v["bq"], v["name"], v["title"]] for v in d.serve["views"]]
-    k.table(s, 5.9, 1.8, [0.7, 3.5, 2.63], ["BQ", "View (bluebikes_gold)", "Answers"], rows, size=12, row_h=0.78)
+        "Iceberg format v2 · Parquet/Snappy · table_type=ICEBERG in Glue",
+        "Athena reads each table through its Iceberg metadata file" + (" (Floci runs the SQL in DuckDB)" if d.on_floci else ""),
+        f"Saved queries live in workgroup {d.serve['workgroup']}; each run updates them in place and executes the "
+        "stored SQL"],
+        size=14)
+    rows = [[q["bq"], q["name"], q["title"]] for q in d.serve["queries"]]
+    k.table(s, 5.9, 1.8, [0.7, 3.5, 2.63], ["BQ", "Saved query (bluebikes_gold)", "Answers"], rows, size=12, row_h=0.78)
     k.footer(s, source=d.engine_note)
 
     # 16 --------------------------------------------------------------- BQ1 precip chart
@@ -787,7 +794,7 @@ def build(d: Data) -> Presentation:
         f"Members barely react to light rain on weekdays ({pct(wl['pct_member_vs_dry'], 1)})"
         + ("; casual riders drop more in every wet category." if casual_drops_more else "."),
         f"Weekdays: {days_txt} days."], size=13, color=MUTED)
-    k.footer(s, source=d.engine_note + " · view v_bq1_ridership_by_precip")
+    k.footer(s, source=d.engine_note + " · saved query bq1_ridership_by_precip")
 
     # 17 --------------------------------------------------------------- BQ1 region chart + heat
     s = k.slide()
@@ -817,7 +824,7 @@ def build(d: Data) -> Presentation:
     k.text(s, 7.8, 5.78, 4.93, 0.8, ["Weekdays = trips per dry weekday, which rules out the weekday/weekend mix.",
                                      "* Unassigned = no GBFS region_id (mostly Salem, Medford)."],
            size=11, color=MUTED, space_after=2)
-    k.footer(s, source=d.engine_note + " · views v_bq1_region_weather_sensitivity, v_bq1_ridership_by_temperature")
+    k.footer(s, source=d.engine_note + " · saved queries bq1_region_weather_sensitivity, bq1_ridership_by_temperature")
 
     # 18 --------------------------------------------------------------- BQ2 turnover table
     s = k.slide()
@@ -837,7 +844,7 @@ def build(d: Data) -> Presentation:
         if on_mass_ave(r["station_name"]):
             run = tshape.table.cell(i, 1).text_frame.paragraphs[0].runs[0]
             run.font.bold, run.font.color.rgb = True, BLUE
-    k.footer(s, source=d.engine_note + " · view v_bq2_station_turnover_good_days · blue = station on Mass Ave")
+    k.footer(s, source=d.engine_note + " · saved query bq2_station_turnover_good_days · blue = station on Mass Ave")
 
     # 19 --------------------------------------------------------------- BQ2 rebalancing chart
     s = k.slide()
@@ -875,7 +882,7 @@ def build(d: Data) -> Presentation:
     k.card(s, 8.8, 4.3, 3.93, 2.25, "Empties: deliver bikes",
            [f"{short_name(r['station_name'])}: {signed(r['avg_daily_net_flow'])} bikes/day" for r in empties[:3]],
            title_color=BLUE, size=14)
-    k.footer(s, source=d.engine_note + " · view v_bq2_rebalancing_hotspots_good_days (top 12 by |net flow| per dock)")
+    k.footer(s, source=d.engine_note + " · saved query bq2_rebalancing_hotspots_good_days (top 12 by |net flow| per dock)")
 
     # 20 --------------------------------------------------------------- answers (dark)
     s = k.slide(dark=True)
@@ -918,7 +925,7 @@ def build(d: Data) -> Presentation:
         f"or retired stations) and drop out of per-dock metrics",
         "One weather station (Logan) stands in for the whole service area",
         "Summer quarter only: no snow" + (f", only {cool['dry_days']} cool dry days" if cool else ""),
-        "Weather days are not balanced across weekdays and weekends; views compare within day type where possible",
+        "Weather days are not balanced across weekdays and weekends; queries compare within day type where possible",
         "Daily net flow hides intra-day swings (morning drain, evening fill)"], size=14)
     k.card(s, 6.75, 1.8, 5.98, 3.45, "Next steps", [
         "Snapshot GBFS daily (or use station_status) so station attributes match each trip date",
@@ -928,14 +935,11 @@ def build(d: Data) -> Presentation:
         "Schedule the pipeline and alert on the validation checks"], size=14)
     k.box(s, 0.6, 5.45, 12.13, 1.1, fill=PALE, line=LINE)
     k.circle(s, 0.85, 5.67, 0.66, "✓", fill=TEAL, size=20)
-    status = ([[("How this was verified: ", {"bold": True}),
-                (f"full docker compose run in AWS mode (S3, Glue Data Catalog, Athena); {passed} of {len(checks)} "
-                 "validation checks pass.", {})]]
-              if d.is_athena else
-              [[("How this was verified: ", {"bold": True}),
-                (f"full docker compose run in offline mode (S3-compatible stand-in, local Iceberg catalog, Spark SQL); "
-                 f"{passed} of {len(checks)} validation checks pass. AWS mode (S3, Glue, Athena) still has to be run "
-                 "with AWS credentials to produce the Athena results.", {})]])
+    where = "on Floci (local S3, Glue, Athena)" if d.on_floci else "on AWS (S3, Glue, Athena)"
+    status = [[("How this was verified: ", {"bold": True}),
+               (f"docker compose up {where}, from empty volumes and again the same day: identical counts and "
+                f"results, {passed} of {len(checks)} checks pass. An emulator proves correctness, not AWS speed or cost.",
+                {})]]
     k.text(s, 1.75, 5.5, 10.8, 1.0, status, size=14, anchor=MSO_ANCHOR.MIDDLE)
     k.footer(s)
     return k.prs
@@ -943,11 +947,11 @@ def build(d: Data) -> Presentation:
 
 # ----------------------------------------------------------------------------- answers markdown
 def answers_markdown(d: Data) -> str:
-    precip = {(r["day_type"], r["precip_category"]): r for r in d.view("v_bq1_ridership_by_precip")}
-    region = d.view("v_bq1_region_weather_sensitivity")
-    temp = d.view("v_bq1_ridership_by_temperature")
-    turnover = d.view("v_bq2_station_turnover_good_days")
-    hotspots = d.view("v_bq2_rebalancing_hotspots_good_days")
+    precip = {(r["day_type"], r["precip_category"]): r for r in d.query("bq1_ridership_by_precip")}
+    region = d.query("bq1_region_weather_sensitivity")
+    temp = d.query("bq1_ridership_by_temperature")
+    turnover = d.query("bq2_station_turnover_good_days")
+    hotspots = d.query("bq2_rebalancing_hotspots_good_days")
     wk, we = precip[("Weekday", "Heavy rain")], precip[("Weekend/Holiday", "Heavy rain")]
     wl, wel = precip[("Weekday", "Light rain")], precip[("Weekend/Holiday", "Light rain")]
     reg_lines = "\n".join(f"| {r['region_name']} | {r['docks']} | {r['dry_departures_per_dock']} | "
@@ -977,7 +981,7 @@ def answers_markdown(d: Data) -> str:
     hotter_txt = "All of them" if hotter == len(turnover) else f"{hotter} of the {len(turnover)}"
     return f"""# Business answers (generated from the query results)
 
-_Source: {d.engine_note}. Regenerated by `python report/build_report.py`; tables are copies of the view results._
+_Source: {d.engine_note}. Regenerated by `python report/build_report.py`; tables are copies of the saved-query results._
 
 ## BQ1 - How much does wet or extreme weather reduce demand, and which municipalities lose the most rides per dock?
 

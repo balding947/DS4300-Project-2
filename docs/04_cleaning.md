@@ -7,7 +7,8 @@ Evidence: [`docs/generated/step4_cleaning_report.md`](generated/step4_cleaning_r
 ## 4.1 Reading the raw files in S3
 
 PySpark 3.5 (local mode inside the pipeline container) reads the newest `date_loaded` folder of each
-dataset straight from S3 through the S3A connector (`s3a://$S3_BUCKET/raw/<dataset>/<date_loaded>/…`):
+dataset straight from S3 (Floci's S3 at `http://floci:4566`) through the S3A connector
+(`s3a://ds4300-bluebikes/raw/<dataset>/<date_loaded>/…`):
 `spark.read.csv(...)` for `trips.csv.gz` and `spark.read.json(...)` for the JSON Lines files. Nothing is
 copied to local disk first. The row counts Spark reads equal the manifests (1,668,165 / 596 / 17 / 92);
 Step 6 checks this again.
@@ -96,8 +97,8 @@ Other flags on `silver.trips` (kept, never deleted):
 ## 4.6 Silver Iceberg tables
 
 Written with `DataFrame.writeTo(...).using("iceberg").createOrReplace()`, format-version 2,
-Parquet/Snappy files (readable by Athena), into the `bluebikes_silver` namespace: **Glue database** in
-AWS mode, Iceberg Hadoop catalog in offline mode.
+Parquet/Snappy files (readable by Athena), into the `bluebikes_silver` namespace, a **Glue database**
+created and filled by Iceberg's `GlueCatalog` (data under `s3://ds4300-bluebikes/warehouse/`).
 
 | Table | Rows | One row = |
 |---|---|---|

@@ -1,51 +1,74 @@
-# Step 7 — Serving: Glue Data Catalog, Athena views and the answers
+# Step 7 — Serving: Glue Data Catalog, Athena saved queries and the answers
 
-Code: [`pipeline/step7_serve.py`](../pipeline/step7_serve.py) and the five view definitions in
+Code: [`pipeline/step7_serve.py`](../pipeline/step7_serve.py) and the five saved queries in
 [`pipeline/sql/`](../pipeline/sql/).
-Evidence: [`docs/generated/step7_query_results.md`](generated/step7_query_results.md), results as CSV in
-`results/athena/` (AWS mode) or `results/spark_local/` (offline mode), and
+Evidence: [`docs/generated/step7_query_results.md`](generated/step7_query_results.md) (Glue inventory,
+saved-query ids, Athena execution ids and results), the results as CSV in `results/athena/`, the SQL
+exactly as Athena stored it in `results/athena/saved_queries.sql`, and
 [`docs/generated/business_answers.md`](generated/business_answers.md).
 
-> **Which engine produced the numbers below.** They come from the final **offline** run (run 4, see
-> [06_validation.md](06_validation.md#verification-status)): the same view SQL executed by Spark SQL over
-> the same Iceberg tables. The AWS run executes these exact view bodies in Athena and writes its results
-> to `results/athena/`; the input data and the view SQL are identical. The Athena path itself has not
-> been run yet (no AWS credentials on the development machine).
+> **Where Glue and Athena run.** On [Floci](https://github.com/floci-io/floci), the local AWS emulator
+> from class, which `docker compose up` starts next to the pipeline. The pipeline makes the same Glue and
+> Athena API calls it would make to AWS; only the endpoint (`AWS_ENDPOINT_URL=http://floci:4566`) differs.
+> Floci's Athena executes the SQL with DuckDB (in the `floci-duck` container) instead of Trino, so the
+> numbers below are real query results over the Iceberg files, while speed and cost say nothing about
+> real Athena.
 
 ## 7.1 Registering the curated tables in the Glue Data Catalog
 
-In AWS mode Spark's Iceberg catalog `lake` is `org.apache.iceberg.aws.glue.GlueCatalog` with `S3FileIO`
-and warehouse `s3://$S3_BUCKET/warehouse/`. Creating the namespaces creates the Glue **databases**
-`bluebikes_silver` and `bluebikes_gold`. Every `writeTo(...).createOrReplace()` in Steps 4–5 registers
-or updates the Glue **table** (`table_type = ICEBERG`, pointing at the current metadata file). Step 7 then
-lists both databases through the Glue API (`get_tables`), records the inventory, and fails if any of the
-three gold tables is missing.
+Spark's Iceberg catalog `lake` is `org.apache.iceberg.aws.glue.GlueCatalog` with `S3FileIO` and warehouse
+`s3://ds4300-bluebikes/warehouse/`, both pointed at Floci (`glue.endpoint`, `s3.endpoint`,
+path-style S3 URLs). Creating the namespaces creates the Glue **databases** `bluebikes_silver` and
+`bluebikes_gold`. Every `writeTo(...).createOrReplace()` in Steps 4–5 registers or updates the Glue
+**table** (`TableType = EXTERNAL_TABLE`, `table_type = ICEBERG`, `metadata_location` = the current
+metadata file). Step 7 then lists both databases through the Glue API (`GetTables`), records the
+inventory, and fails if any of the three gold tables is missing.
 
 | Glue database | Tables |
 |---|---|
-| `bluebikes_gold` (curated) | `trips_enriched`, `station_day_weather`, `daily_weather_ridership` + the 5 views below |
+| `bluebikes_gold` (curated) | `trips_enriched`, `station_day_weather`, `daily_weather_ridership` |
 | `bluebikes_silver` (clean) | `trips`, `stations`, `station_rental_methods`, `station_eightd_services`, `regions`, `weather_daily` |
 
-## 7.2 Athena views
+## 7.2 Athena saved queries
 
-Each file in `pipeline/sql/` is created with `CREATE OR REPLACE VIEW bluebikes_gold.<view> AS …`
-through the Athena API (`StartQueryExecution`, catalog `AwsDataCatalog`, the workgroup from
-`ATHENA_WORKGROUP`, output `s3://$S3_BUCKET/athena-results/`). Each view is then queried and the result
-saved as CSV; the exact DDL that ran is saved to `results/athena/views.sql`. The SQL is portable (CTEs,
-window functions, `CAST(... AS DOUBLE)`, no engine-specific functions), so the identical text runs in
-Athena (Trino) and in Spark SQL for the offline test.
+The assignment asks for "three or more Athena views or saved queries". This project uses five **saved
+queries** (Athena named queries) because Floci stores saved queries but not views: in our test a
+`CREATE VIEW` reported success, yet the view could not be queried afterwards and never appeared in Glue.
 
-| View | BQ | What it returns | Reads |
+For each file in `pipeline/sql/`, Step 7:
+
+1. saves it in the `primary` workgroup with `CreateNamedQuery` (database `bluebikes_gold`). If a saved
+   query with that name already exists, it is updated with `UpdateNamedQuery`, so re-runs never create
+   duplicates;
+2. reads the stored SQL back with `GetNamedQuery` and runs exactly that text with `StartQueryExecution`
+   (catalog `AwsDataCatalog`, output `s3://ds4300-bluebikes/athena-results/`);
+3. polls `GetQueryExecution`, fetches the rows with `GetQueryResults` and saves them as CSV.
+
+Floci's Athena resolves each table through Glue and reads Iceberg tables with DuckDB's `iceberg_scan` on
+the table's `metadata_location`, so the queries read exactly the files Spark wrote. The SQL uses only
+standard constructs (CTEs, window functions, `CAST(... AS DOUBLE)`, `ROUND`, `CASE`), which run the same
+on Athena's Trino engine and on DuckDB.
+
+| Saved query | BQ | What it returns | Reads |
 |---|---|---|---|
-| `v_bq1_ridership_by_precip` | 1 | average daily trips (member/casual) by precipitation category, compared with dry days of the same day type | `daily_weather_ridership` |
-| `v_bq1_ridership_by_temperature` | 1 | dry days only: average daily trips by temperature band | `daily_weather_ridership` |
-| `v_bq1_region_weather_sensitivity` | 1 | per municipality: departures per dock on dry, light-rain and heavy-rain days; % change wet vs dry; departures lost per wet day | `station_day_weather` |
-| `v_bq2_station_turnover_good_days` | 2 | per station: turnover per dock on good riding days vs other days, ranked | `station_day_weather` |
-| `v_bq2_rebalancing_hotspots_good_days` | 2 | per station: average departures, arrivals and net flow on good riding days, per dock, with the rebalancing action, ranked by \|net flow\| per dock | `station_day_weather` |
+| `bq1_ridership_by_precip` | 1 | average daily trips (member/casual) by precipitation category, compared with dry days of the same day type | `daily_weather_ridership` |
+| `bq1_ridership_by_temperature` | 1 | dry days only: average daily trips by temperature band | `daily_weather_ridership` |
+| `bq1_region_weather_sensitivity` | 1 | per municipality: departures per dock on dry, light-rain and heavy-rain days; % change wet vs dry; departures lost per wet day | `station_day_weather` |
+| `bq2_station_turnover_good_days` | 2 | per station: turnover per dock on good riding days vs other days; top 15 by rank | `station_day_weather` |
+| `bq2_rebalancing_hotspots_good_days` | 2 | per station: average departures, arrivals and net flow on good riding days, per dock, with the rebalancing action; top 15 by \|net flow\| per dock | `station_day_weather` |
+
+**Client note.** AWS moved Athena's API to a new REST JSON protocol in December 2026, and boto3/botocore
+1.44.17 and later send it. Floci 2.6.0 routed those requests to its S3 service in our test, so
+`requirements.txt` pins boto3 and botocore to 1.44.16, the last release that uses Athena's JSON 1.1
+protocol, which Floci answers.
 
 ## 7.3 Query results
 
-**`v_bq1_ridership_by_precip`**
+From the Athena saved queries on Floci (files in `results/athena/`). As a cross-check, every value equals
+what Spark SQL computed from the same gold tables in our earlier test runs (compared cell by cell for
+all five queries), so DuckDB and Spark agree on every number below.
+
+**`bq1_ridership_by_precip`**
 
 | Day type | Precipitation | Days | Avg trips/day | Member | Casual | vs dry | Member vs dry | Casual vs dry |
 |---|---|---|---|---|---|---|---|---|
@@ -56,7 +79,7 @@ Athena (Trino) and in Spark SQL for the offline test.
 | Weekend/Holiday | Light rain | 4 | 13,876 | 7,746 | 6,130 | −23.3 % | −22.2 % | −24.8 % |
 | Weekend/Holiday | Heavy rain | 4 | 6,991 | 4,579 | 2,412 | **−61.4 %** | −54.0 % | −70.4 % |
 
-**`v_bq1_ridership_by_temperature`** (dry days only)
+**`bq1_ridership_by_temperature`** (dry days only)
 
 | Daily high | Dry days | Avg trips/day | Avg weekday trips | Avg weekend/holiday trips | Casual share |
 |---|---|---|---|---|---|
@@ -65,7 +88,7 @@ Athena (Trino) and in Spark SQL for the offline test.
 | Warm (80–89 °F) | 31 | 19,840 | 20,333 | 17,784 | 33.3 % |
 | Hot (≥ 90 °F) | 8 | 16,446 | 17,209 | 15,175 | 34.6 % |
 
-**`v_bq1_region_weather_sensitivity`** (67 dry, 25 wet days)
+**`bq1_region_weather_sensitivity`** (67 dry, 25 wet days)
 
 | Municipality | Stations | Docks | Dry dep./dock | Heavy-rain dep./dock | Wet vs dry | Heavy vs dry | Departures lost per wet day |
 |---|---|---|---|---|---|---|---|
@@ -81,7 +104,7 @@ Athena (Trino) and in Spark SQL for the offline test.
 | Brookline | 20 | 329 | 1.595 | 0.872 | −24.4 % | −45.4 % | 128 |
 | Cambridge | 98 | 1,972 | 2.800 | 1.657 | −22.9 % | −40.8 % | 1,265 |
 
-**`v_bq2_station_turnover_good_days`** (56 good riding days; top 15)
+**`bq2_station_turnover_good_days`** (56 good riding days; top 15)
 
 | # | Station | Municipality | Docks | Departures/day | Turnover/dock, good days | Other days |
 |---|---|---|---|---|---|---|
@@ -101,7 +124,7 @@ Athena (Trino) and in Spark SQL for the offline test.
 | 14 | Boylston St at Jersey St | Boston | 15 | 106.6 | 14.19 | 11.26 |
 | 15 | Harvard Square at Brattle St / Eliot St | Cambridge | 15 | 102.7 | 13.94 | 10.46 |
 
-**`v_bq2_rebalancing_hotspots_good_days`** (top 15 by |net flow| per dock; net flow = arrivals − departures)
+**`bq2_rebalancing_hotspots_good_days`** (top 15 by |net flow| per dock; net flow = arrivals − departures)
 
 | # | Station | Municipality | Docks | Departures/day | Arrivals/day | Net flow/day | Net flow/dock | Action |
 |---|---|---|---|---|---|---|---|---|
@@ -157,6 +180,6 @@ for rebalancing or dock expansion?**
 * **So:** schedule good-day removals at Ames St and Longwood Ave and deliveries to Government Center, MIT
   and St. Alphonsus St; prioritize dock expansion along the Mass Ave corridor.
 
-The same answers, regenerated from whatever engine produced the latest results, are in
+The same answers, regenerated from the latest query results, are in
 [`docs/generated/business_answers.md`](generated/business_answers.md) and on the BQ slides of the
 report deck (`report/DS4300_Project2_Bluebikes_ELT.pdf`).

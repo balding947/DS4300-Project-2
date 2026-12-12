@@ -6,7 +6,7 @@ data/downloads/*.zip
 data/downloads/*.csv
 data/downloads/*.part
 
-# python / spark artefacts
+# python / spark artifacts
 __pycache__/
 *.pyc
 .venv/

@@ -1,7 +1,7 @@
 """Central configuration for the Bluebikes ELT pipeline.
 
-Anything that differs between machines (bucket, credentials, hosts) comes from environment
-variables (.env / docker compose). Anything that defines *what* the project analyses
+Anything that differs between machines (endpoint, bucket, credentials, hosts) comes from environment
+variables (set in docker-compose.yml). Anything that defines *what* the project analyses
 (study period, source files, table names) is a constant in this file.
 """
 from __future__ import annotations
@@ -11,16 +11,16 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 # --------------------------------------------------------------------------------------
-# Run mode
-#   "aws"   -> Amazon S3 + AWS Glue Data Catalog + Amazon Athena   (the graded configuration)
-#   "local" -> local S3-compatible store + Iceberg Hadoop catalog + Spark SQL (offline test)
+# AWS services (S3, Glue Data Catalog, Athena, STS)
+#   The pipeline uses the normal AWS APIs (boto3, Iceberg's GlueCatalog). docker compose points
+#   every client at Floci, a local AWS emulator, with AWS_ENDPOINT_URL=http://floci:4566, so no
+#   AWS account is needed. The endpoint URL is the only thing that would change for real AWS.
 # --------------------------------------------------------------------------------------
-MODE = os.getenv("PIPELINE_MODE", "aws").strip().lower()
-IS_AWS = MODE == "aws"
+AWS_ENDPOINT_URL = os.getenv("AWS_ENDPOINT_URL", "").strip() or None
+AWS_TARGET = f"Floci (local AWS emulator) at {AWS_ENDPOINT_URL}" if AWS_ENDPOINT_URL else "Amazon Web Services"
 
 S3_BUCKET = os.getenv("S3_BUCKET", "").strip()
 AWS_REGION = (os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "us-east-1").strip()
-S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL", "").strip() or None
 ATHENA_WORKGROUP = os.getenv("ATHENA_WORKGROUP", "").strip() or "primary"
 
 # Bronze partition raw/<dataset>/<LOAD_DATE>/ = UTC calendar date of the run (overridable).
@@ -118,22 +118,18 @@ DATASETS = {
 # --------------------------------------------------------------------------------------
 # Lakehouse (Iceberg) names
 # --------------------------------------------------------------------------------------
-CATALOG = "lake"                 # Spark catalog name (GlueCatalog in AWS mode)
+CATALOG = "lake"                 # Spark catalog name (Iceberg GlueCatalog)
 SILVER_DB = "bluebikes_silver"   # cleaned tables  (Glue database)
-GOLD_DB = "bluebikes_gold"       # curated tables  (Glue database, Athena views live here)
+GOLD_DB = "bluebikes_gold"       # curated tables  (Glue database; the Athena saved queries read it)
 ATHENA_OUTPUT = f"s3://{S3_BUCKET}/athena-results/"
 
 
 def check_storage_config() -> None:
-    """Stop early with an actionable message if the S3 settings are missing."""
+    """Stop early with an actionable message if the AWS settings are missing."""
     problems = []
-    if not S3_BUCKET or "CHANGE-ME" in S3_BUCKET:
-        problems.append("S3_BUCKET is not set (copy .env.example to .env and choose a bucket name)")
-    if MODE not in ("aws", "local"):
-        problems.append(f"PIPELINE_MODE must be 'aws' or 'local', got {MODE!r}")
-    if IS_AWS and not (os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY")):
-        problems.append("AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not set in .env")
-    if not IS_AWS and not S3_ENDPOINT_URL:
-        problems.append("local mode needs S3_ENDPOINT_URL (use docker-compose.local.yml)")
+    if not S3_BUCKET:
+        problems.append("S3_BUCKET is not set (docker-compose.yml sets it)")
+    if not (os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY")):
+        problems.append("AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not set (docker-compose.yml sets them for Floci)")
     if problems:
         raise SystemExit("Configuration error:\n  - " + "\n  - ".join(problems))

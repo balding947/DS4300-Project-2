@@ -111,49 +111,44 @@ capacity 15 and no `region_id`; NOAA has `PRCP` 1.50 and `TMAX` 60 with `WT01` p
 ## 6.4 The whole pipeline runs in `docker compose up`
 
 [`docker-compose.yml`](../docker-compose.yml) defines `postgres` (PostgreSQL 16) and `mongo` (MongoDB 7),
-each with a health check, and the one-shot `pipeline` container, which starts only when both are
-healthy (`depends_on: condition: service_healthy`). The pipeline runs
-[`run_pipeline.sh`](../run_pipeline.sh): preflight → Step 2 (create and **bootstrap the source
-systems**) → Steps 3–7. Each step's duration is recorded in
-[`docs/generated/pipeline_run_timings.csv`](generated/pipeline_run_timings.csv). Final run, local mode:
-preflight 1 s, Step 2 6 s, Step 3 17 s, Step 4 85 s, Step 5 45 s, Step 6 32 s, Step 7 17 s, 3 min 23 s
+each with a health check; `floci` (the local AWS emulator for S3, Glue, Athena and STS, health check
+built into its image) with its DuckDB sidecar `floci-duck`; and the one-shot `pipeline` container, which
+starts only when PostgreSQL, MongoDB and Floci are healthy (`depends_on: condition: service_healthy`).
+The pipeline runs [`run_pipeline.sh`](../run_pipeline.sh): preflight → Step 2 (create and **bootstrap
+the source systems**) → Steps 3–7. Each step's duration is recorded in
+[`docs/generated/pipeline_run_timings.csv`](generated/pipeline_run_timings.csv). Final run (run 2 below):
+preflight 1 s, Step 2 20 s, Step 3 31 s, Step 4 167 s, Step 5 59 s, Step 6 41 s, Step 7 6 s, 5 min 25 s
 in total.
 
 ## Verification status
 
-What was actually executed, and what was not:
+What was actually executed:
 
-| Run (all on 2026-12-12, UTC) | Command | Mode | Result |
-|---|---|---|---|
-| 1 · 09:26:59–09:30:14 | `docker compose -f docker-compose.yml -f docker-compose.local.yml up --build --exit-code-from pipeline` on **fresh volumes** (empty databases and S3), outputs cleared, NOAA file deleted so the pipeline downloaded it again | offline | exit 0, 19/19 checks |
-| 2 · 09:31:04–09:34:23 | same command, same volumes (same-day re-run) | offline | exit 0, identical counts and query results; every bronze prefix had its 2 objects replaced |
-| 3 · 09:37:28–09:40:50 | same, after rebuilding the image (logging and timing changes) | offline | exit 0, identical results |
-| 4 · 09:52:51–09:56:13 | same, after the final code changes (text and spelling only) | offline | exit 0, identical results; this run produced the files in `docs/generated/` and `results/spark_local/` |
+| Run (2026-12-12, UTC) | Command | Result |
+|---|---|---|
+| 1 · 19:32–19:38 (incl. image build) | `docker compose up --build --exit-code-from pipeline` on **empty volumes** (no databases, empty Floci) with `docs/generated/` emptied | exit 0, 19/19 checks; Glue lists the 9 Iceberg tables; the 5 saved queries were created and run |
+| 2 · 19:39–19:45 | same command, same volumes (same-day re-run) | exit 0, identical counts and query results; every bronze prefix had its 2 objects replaced; the 5 saved queries were updated in place (same ids). This run produced the files in `docs/generated/` and `results/athena/` |
 
-**Verified (offline mode).** Every step from source bootstrap to query results, end to end in Docker,
-four times: the bronze layout, manifests and count checks, same-day idempotency, Spark reading `s3a://`,
-Iceberg format-v2 tables written to S3-compatible storage, the gold tables, 19/19 validation checks,
-and the five view definitions, executed with Spark SQL.
+**Checked after the runs:**
 
-**Offline mode substitutes:**
+* **Floci's state**, read back through the AWS APIs: 5 saved queries (each name once), exactly 2
+  objects in every `raw/` prefix, 6 silver and 3 gold tables in Glue, one bucket.
+* **Same numbers as before the switch to Floci.** The Step 2–6 evidence of both runs is identical to
+  our earlier test runs apart from timestamps, the bucket name and MongoDB ObjectIds. Step 3 differs
+  only in "objects replaced" (0 on empty volumes) and in the JSON Lines MD5s (new ObjectIds).
+* **Two engines agree.** The Athena results (DuckDB inside Floci) equal, cell by cell for all five
+  queries, the results Spark SQL computed from the same gold tables in the earlier test runs.
 
-* S3 → SeaweedFS 4.57, an S3-compatible server in a container (MinIO images are no longer available
-  from Docker Hub)
-* AWS Glue Data Catalog → an Iceberg Hadoop catalog on that storage
-* Athena → Spark SQL, running the same `pipeline/sql/*.sql` view bodies, written in portable SQL
+**What this does not show.** Floci answers the same S3, Glue, Athena and STS API calls as AWS, so these
+runs show that the code is correct. They say nothing about speed or cost on real AWS, and Floci's
+Athena runs DuckDB rather than Trino. Real AWS was not used. The code only uses standard AWS APIs, so
+it should need nothing more than real credentials and no `AWS_ENDPOINT_URL`, but that is untested.
 
-**Not yet executed: AWS mode** (real S3, Glue Data Catalog, Athena). This machine has no AWS credentials,
-so the code paths for Glue registration (`GlueCatalog` + `S3FileIO`), Athena `CREATE OR REPLACE VIEW` and
-query execution, and the STS credential check in the preflight are written but **untested**. To produce
-the graded Athena results:
+**History.** Before Floci, the pipeline was tested four times with a local S3-compatible server
+(SeaweedFS) and Spark SQL standing in for Athena. That test mode was removed once Floci provided S3,
+Glue and Athena together.
 
-1. Copy `.env.example` to `.env` and set `S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
-   `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN` for AWS Academy / temporary credentials).
-2. `docker compose up --build --exit-code-from pipeline`
-3. Check `docs/generated/step7_query_results.md` (it should say *Amazon Athena*) and `results/athena/`.
-4. `python report/build_report.py` to rebuild the slide deck from the Athena results.
-
-**Downloads.** The pipeline's download code ran in run 1 (NOAA file, byte-identical to the earlier copy).
-The trip files and GBFS snapshot were already cached from the profiling step, so their download URLs
-were checked separately (HTTP 200; the trip files' sizes equal the cached files: 21,350,439,
-22,461,227 and 132,839,377 bytes). A fresh clone downloads the trip files on its first run.
+**Downloads.** The trip files and the GBFS snapshot were cached from the profiling step, so their
+download URLs were checked separately (HTTP 200; the trip files' sizes equal the cached files:
+21,350,439, 22,461,227 and 132,839,377 bytes). The pipeline's own download code ran when it fetched the
+NOAA file in an earlier test run. A fresh clone downloads the trip files on its first run.

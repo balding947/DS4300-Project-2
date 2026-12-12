@@ -1,10 +1,10 @@
 # DS4300 Project 2 - Bluebikes ELT pipeline.
 #
-#   cp .env.example .env      # fill in S3_BUCKET + AWS credentials
-#   docker compose up --build
+#   docker compose up --build --exit-code-from pipeline
 #
-# `up` starts the two source systems, waits until they are healthy, then the one-shot
-# `pipeline` container bootstraps the sources and runs Steps 2-7 (see run_pipeline.sh).
+# `up` starts the two source systems and Floci, a local AWS emulator that serves S3, the Glue
+# Data Catalog, Athena and STS on port 4566, so no AWS account is needed. Once they are healthy
+# the one-shot `pipeline` container bootstraps the sources and runs Steps 2-7 (run_pipeline.sh).
 name: ds4300-bluebikes-elt
 
 services:
@@ -41,15 +41,43 @@ services:
       timeout: 5s
       retries: 30
 
+  # Local AWS: S3, Glue Data Catalog, Athena and STS on http://floci:4566 (the image has its own healthcheck)
+  floci:
+    image: floci/floci:2.6.0
+    container_name: bluebikes-floci
+    attach: false          # see: docker compose logs floci
+    environment:
+      FLOCI_HOSTNAME: floci                            # address the other containers use for Floci
+      FLOCI_STORAGE_MODE: persistent                   # keep S3 objects and the Glue catalog between runs
+      FLOCI_SERVICES_DUCK_URL: http://floci-duck:3000  # Athena runs its SQL in this DuckDB sidecar
+    ports:
+      - "4566:4566"          # reach Floci from the host, e.g. aws --endpoint-url http://localhost:4566 s3 ls
+    volumes:
+      - flocidata:/app/data
+    depends_on:
+      - floci-duck
+
+  # DuckDB query engine behind Floci's Athena (reads the Iceberg tables straight from Floci's S3)
+  floci-duck:
+    image: floci/floci-duck:0.4.3
+    container_name: bluebikes-floci-duck
+    attach: false
+    environment:
+      FLOCI_DUCK_EXT_DIR: /duckdb-extensions           # keep downloaded DuckDB extensions between runs
+    volumes:
+      - duckdbext:/duckdb-extensions
+
   pipeline:
     build: .
     image: ds4300-bluebikes-pipeline:latest
     container_name: bluebikes-pipeline
-    env_file:
-      - path: .env
-        required: false      # the pipeline itself explains what is missing
     environment:
-      PIPELINE_MODE: ${PIPELINE_MODE:-aws}
+      AWS_ENDPOINT_URL: http://floci:4566  # every AWS client (boto3, Spark/Iceberg, s3a) talks to Floci
+      AWS_ACCESS_KEY_ID: "000000000000"    # Floci treats a 12-digit access key as the account ID
+      AWS_SECRET_ACCESS_KEY: test          # any non-empty value; Floci does not check signatures
+      AWS_REGION: us-east-1
+      S3_BUCKET: ds4300-bluebikes
+      ATHENA_WORKGROUP: primary
       PGHOST: postgres
       PGPORT: "5432"
       PGUSER: bluebikes
@@ -61,11 +89,15 @@ services:
         condition: service_healthy
       mongo:
         condition: service_healthy
+      floci:
+        condition: service_healthy
     volumes:
       - ./data:/app/data                     # cached source downloads
       - ./docs/generated:/app/docs/generated # evidence written by every step
-      - ./results:/app/results               # Athena / query results
+      - ./results:/app/results               # Athena query results
 
 volumes:
   pgdata:
   mongodata:
+  flocidata:
+  duckdbext:

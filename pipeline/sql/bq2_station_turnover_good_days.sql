@@ -1,6 +1,7 @@
 -- BQ2: On good riding days (dry, high 65-89 F), which stations turn their docks over most often?
 -- Turnover per dock = (departures + arrivals) / GBFS capacity, averaged over good riding days.
--- Portable SQL: runs unchanged on Amazon Athena (Trino) and Spark SQL.
+-- Returns the top 15 stations (ties share a rank).
+-- Saved Athena query. Standard SQL (CTEs, window functions): runs on Amazon Athena (Trino) and on Floci's Athena (DuckDB).
 WITH good AS (
     SELECT station_id,
            station_name,
@@ -21,18 +22,23 @@ other AS (
     FROM {gold}.station_day_weather
     WHERE NOT is_good_riding_day
     GROUP BY station_id
+),
+ranked AS (
+    SELECT g.station_id,
+           g.station_name,
+           g.region_name,
+           g.capacity,
+           g.good_days,
+           ROUND(g.avg_departures, 1)            AS avg_daily_departures,
+           ROUND(g.avg_arrivals, 1)              AS avg_daily_arrivals,
+           ROUND(g.avg_turnover_per_dock, 2)     AS turnover_per_dock_good_days,
+           ROUND(o.other_turnover_per_dock, 2)   AS turnover_per_dock_other_days,
+           ROUND(g.avg_net_flow, 1)              AS avg_daily_net_flow,
+           RANK() OVER (ORDER BY g.avg_turnover_per_dock DESC) AS turnover_rank
+    FROM good g
+    LEFT JOIN other o
+      ON o.station_id = g.station_id
 )
-SELECT g.station_id,
-       g.station_name,
-       g.region_name,
-       g.capacity,
-       g.good_days,
-       ROUND(g.avg_departures, 1)            AS avg_daily_departures,
-       ROUND(g.avg_arrivals, 1)              AS avg_daily_arrivals,
-       ROUND(g.avg_turnover_per_dock, 2)     AS turnover_per_dock_good_days,
-       ROUND(o.other_turnover_per_dock, 2)   AS turnover_per_dock_other_days,
-       ROUND(g.avg_net_flow, 1)              AS avg_daily_net_flow,
-       RANK() OVER (ORDER BY g.avg_turnover_per_dock DESC) AS turnover_rank
-FROM good g
-LEFT JOIN other o
-  ON o.station_id = g.station_id
+SELECT * FROM ranked
+WHERE turnover_rank <= 15
+ORDER BY turnover_rank, station_id

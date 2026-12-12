@@ -1,8 +1,8 @@
-step,module,started_utc,finished_utc,seconds,mode
-"Preflight | configuration, credentials and bucket",pipeline.preflight,2026-12-12T09:52:50Z,2026-12-12T09:52:51Z,1,local
-"Step 2 | bootstrap source systems (PostgreSQL + MongoDB)",pipeline.step2_bootstrap_sources,2026-12-12T09:52:51Z,2026-12-12T09:52:57Z,6,local
-"Step 3 | extract from sources -> S3 bronze (raw/)",pipeline.step3_extract_load,2026-12-12T09:52:57Z,2026-12-12T09:53:14Z,17,local
-"Step 4 | clean raw files with Spark -> Iceberg silver",pipeline.step4_clean,2026-12-12T09:53:14Z,2026-12-12T09:54:39Z,85,local
-"Step 5 | integrate the three datasets -> Iceberg gold",pipeline.step5_integrate,2026-12-12T09:54:39Z,2026-12-12T09:55:24Z,45,local
-"Step 6 | validate counts, keys and record traces",pipeline.step6_validate,2026-12-12T09:55:24Z,2026-12-12T09:55:56Z,32,local
-"Step 7 | serve: Glue Data Catalog + Athena views/queries",pipeline.step7_serve,2026-12-12T09:55:56Z,2026-12-12T09:56:13Z,17,local
+step,module,started_utc,finished_utc,seconds,aws_target
+"Preflight | AWS endpoint (Floci), credentials and bucket",pipeline.preflight,2026-12-12T19:39:24Z,2026-12-12T19:39:25Z,1,floci
+"Step 2 | bootstrap source systems (PostgreSQL + MongoDB)",pipeline.step2_bootstrap_sources,2026-12-12T19:39:25Z,2026-12-12T19:39:45Z,20,floci
+"Step 3 | extract from sources -> S3 bronze (raw/)",pipeline.step3_extract_load,2026-12-12T19:39:45Z,2026-12-12T19:40:16Z,31,floci
+"Step 4 | clean raw files with Spark -> Iceberg silver",pipeline.step4_clean,2026-12-12T19:40:16Z,2026-12-12T19:43:03Z,167,floci
+"Step 5 | integrate the three datasets -> Iceberg gold",pipeline.step5_integrate,2026-12-12T19:43:03Z,2026-12-12T19:44:02Z,59,floci
+"Step 6 | validate counts, keys and record traces",pipeline.step6_validate,2026-12-12T19:44:02Z,2026-12-12T19:44:43Z,41,floci
+"Step 7 | serve: Glue Data Catalog + Athena saved queries",pipeline.step7_serve,2026-12-12T19:44:43Z,2026-12-12T19:44:49Z,6,floci

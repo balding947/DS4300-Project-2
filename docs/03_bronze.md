@@ -15,17 +15,22 @@ dataset in [`docs/generated/manifests/`](generated/manifests/).
 | noaa_daily_weather | `db.daily_summaries.find({}).sort({_id: 1})` | `raw/noaa_daily_weather/<date_loaded>/daily_summaries.jsonl` | as above; values stay space-padded strings, exactly as stored |
 
 `<date_loaded>` is the UTC date of the run (`LOAD_DATE` in [`config.py`](../pipeline/config.py); it can
-be overridden with the `LOAD_DATE` environment variable). The bucket layout after a run:
+be overridden with the `LOAD_DATE` environment variable). The bucket lives in Floci's S3 (the local AWS
+emulator that `docker compose up` starts); boto3 reaches it at `http://floci:4566` with path-style URLs.
+The bucket layout after a run:
 
 ```
-s3://$S3_BUCKET/
+s3://ds4300-bluebikes/
   raw/bluebikes_trips/2026-12-12/            trips.csv.gz                  + _manifest.json
   raw/gbfs_station_information/2026-12-12/   station_information.jsonl     + _manifest.json
   raw/gbfs_system_regions/2026-12-12/        system_regions.jsonl          + _manifest.json
   raw/noaa_daily_weather/2026-12-12/         daily_summaries.jsonl         + _manifest.json
   warehouse/                                 Iceberg silver and gold tables (Steps 4-5)
-  athena-results/                            Athena query output (Step 7, AWS mode)
+  athena-results/                            Athena query output (Step 7)
 ```
+
+Floci keeps its state in the `flocidata` Docker volume (`FLOCI_STORAGE_MODE=persistent`), so the bucket
+survives between runs and a second run really meets the first run's objects.
 
 ## 3.2 Manifest per dataset
 
@@ -86,17 +91,19 @@ How:
 
 A second run on the same day therefore replaces the day's objects instead of adding to them.
 
-Evidence. All full runs below happened on 2026-12-12 against the same S3 volume:
+Evidence. Two full `docker compose up` runs on 2026-12-12 against Floci's S3, the first on empty
+volumes, the second on the volume the first one left behind:
 
 | Run | Objects already in each prefix (replaced) | Objects in each prefix afterwards | Rows in S3 |
 |---|---|---|---|
-| 1 (fresh volumes) | 0 | 2 | 1,668,165 / 596 / 17 / 92 |
-| 2 | 2 | 2 | 1,668,165 / 596 / 17 / 92 |
-| 3 | 2 | 2 | 1,668,165 / 596 / 17 / 92 |
-| 4 (final) | 2 | 2 | 1,668,165 / 596 / 17 / 92 |
+| 1 (empty volumes) | 0 | 2 | 1,668,165 / 596 / 17 / 92 |
+| 2 (same day) | 2 | 2 | 1,668,165 / 596 / 17 / 92 |
 
-* `trips.csv.gz` has the same MD5 (`2e33a4e2d1653172c7e47bf3ed3d0d6e`) in every run.
+After run 2 we listed the bucket directly through the S3 API: every `raw/<dataset>/2026-12-12/` prefix
+holds exactly 2 objects (the data file and `_manifest.json`).
+
+* `trips.csv.gz` has the same MD5 (`2e33a4e2d1653172c7e47bf3ed3d0d6e`) in both runs, and the same as in
+  our earlier test runs.
 * The JSON Lines files have different MD5s from run to run. Step 2 re-inserts the MongoDB documents on
-  every run, so MongoDB assigns them new `_id` ObjectIds, and the `_id` is part of each exported line. We
-  checked the traced station and weather lines: run 1 and run 3 differ only in `_id`. Row counts, every
-  silver and gold count, and every query result were identical across runs.
+  every run, so MongoDB assigns them new `_id` ObjectIds, and the `_id` is part of each exported line.
+  Row counts, every silver and gold count, and every query result were identical in both runs.

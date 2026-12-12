@@ -345,7 +345,7 @@
         "end_lng": -70.89611113071442,
         "member_casual": "casual"
       },
-      "raw_s3_line": "s3://ds4300-bluebikes-local/raw/bluebikes_trips/2026-12-12/trips.csv.gz\n8B7711B6F2C42E9F,classic_bike,2026-09-27 17:00:30.957,2026-09-27 17:18:18.89,Salem State University - Bike Path at Loring Ave,T32007 ,Salem MBTA - Washington at Federal St,T32005,42.502161791724234,-70.89492308465711,42.52345239346618,-70.89611113071442,casual",
+      "raw_s3_line": "s3://ds4300-bluebikes/raw/bluebikes_trips/2026-12-12/trips.csv.gz\n8B7711B6F2C42E9F,classic_bike,2026-09-27 17:00:30.957,2026-09-27 17:18:18.89,Salem State University - Bike Path at Loring Ave,T32007 ,Salem MBTA - Washington at Federal St,T32005,42.502161791724234,-70.89492308465711,42.52345239346618,-70.89611113071442,casual",
       "silver_trips": {
         "ride_id": "8B7711B6F2C42E9F",
         "rideable_type": "classic_bike",
@@ -408,7 +408,7 @@
     "station": {
       "source_mongodb": {
         "_id": {
-          "$oid": "6b1d197856e6f40f7acebb34"
+          "$oid": "6b1da300392b466a73fef21d"
         },
         "station_id": "c111ef1a-f276-415d-a95e-8e3c4e3a0c03",
         "name": "Salem State University - Bike Path at Loring Ave",
@@ -432,7 +432,7 @@
         "eightd_station_services": [],
         "eightd_has_key_dispenser": false
       },
-      "raw_s3_line": "s3://ds4300-bluebikes-local/raw/gbfs_station_information/2026-12-12/station_information.jsonl\n{\"_id\": {\"$oid\": \"6b1d197856e6f40f7acebb34\"}, \"station_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"name\": \"Salem State University - Bike Path at Loring Ave\", \"short_name\": \"T32007 \", \"lon\": -70.89492308465711, \"lat\": 42.502161791724234, \"capacity\": 15, \"rental_uris\": {\"android\": \"https://bos.lft.to/lastmile_qr_scan\", \"ios\": \"https://bos.lft.to/lastmile_qr_scan\"}, \"legacy_id\": \"522\", \"rental_methods\": [\"KEY\", \"CREDITCARD\"], \"has_kiosk\": true, \"station_type\": \"classic\", \"external_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"electric_bike_surcharge_waiver\": false, \"eightd_station_services\": [], \"eightd_has_key_dispenser\": false}",
+      "raw_s3_line": "s3://ds4300-bluebikes/raw/gbfs_station_information/2026-12-12/station_information.jsonl\n{\"_id\": {\"$oid\": \"6b1da300392b466a73fef21d\"}, \"station_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"name\": \"Salem State University - Bike Path at Loring Ave\", \"short_name\": \"T32007 \", \"lon\": -70.89492308465711, \"lat\": 42.502161791724234, \"capacity\": 15, \"rental_uris\": {\"android\": \"https://bos.lft.to/lastmile_qr_scan\", \"ios\": \"https://bos.lft.to/lastmile_qr_scan\"}, \"legacy_id\": \"522\", \"rental_methods\": [\"KEY\", \"CREDITCARD\"], \"has_kiosk\": true, \"station_type\": \"classic\", \"external_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"electric_bike_surcharge_waiver\": false, \"eightd_station_services\": [], \"eightd_has_key_dispenser\": false}",
       "silver_stations": {
         "station_short_name": "T32007",
         "gbfs_station_id": "c111ef1a-f276-415d-a95e-8e3c4e3a0c03",
@@ -451,7 +451,7 @@
         "rental_uri_ios": "https://bos.lft.to/lastmile_qr_scan",
         "rental_method_count": 2,
         "eightd_service_count": 0,
-        "source_document_id": "6b1d197856e6f40f7acebb34",
+        "source_document_id": "6b1da300392b466a73fef21d",
         "bronze_date_loaded": "2026-12-12"
       },
       "silver_station_rental_methods": [
@@ -492,7 +492,7 @@
     "weather": {
       "source_mongodb": {
         "_id": {
-          "$oid": "6b1d197956e6f40f7acebdb5"
+          "$oid": "6b1da300392b466a73fef49e"
         },
         "WSF2": "36.0",
         "STATION": "USW00014739",
@@ -511,7 +511,7 @@
         "TMIN": "56",
         "LATITUDE": "42.36057"
       },
-      "raw_s3_line": "s3://ds4300-bluebikes-local/raw/noaa_daily_weather/2026-12-12/daily_summaries.jsonl\n{\"_id\": {\"$oid\": \"6b1d197956e6f40f7acebdb5\"}, \"WSF2\": \"36.0\", \"STATION\": \"USW00014739\", \"WSF5\": \"50.1\", \"SNOW\": \"0.0\", \"LONGITUDE\": \"-71.00975\", \"ELEVATION\": \"3.2\", \"PRCP\": \"1.50\", \"NAME\": \"BOSTON LOGAN INTERNATIONAL AIRPORT, MA US\", \"DATE\": \"2026-09-27\", \"WDF2\": \"   40\", \"AWND\": \"25.50\", \"WDF5\": \"   50\", \"WT01\": \"    1\", \"TMAX\": \"60\", \"TMIN\": \"56\", \"LATITUDE\": \"42.36057\"}",
+      "raw_s3_line": "s3://ds4300-bluebikes/raw/noaa_daily_weather/2026-12-12/daily_summaries.jsonl\n{\"_id\": {\"$oid\": \"6b1da300392b466a73fef49e\"}, \"WSF2\": \"36.0\", \"STATION\": \"USW00014739\", \"WSF5\": \"50.1\", \"SNOW\": \"0.0\", \"LONGITUDE\": \"-71.00975\", \"ELEVATION\": \"3.2\", \"PRCP\": \"1.50\", \"NAME\": \"BOSTON LOGAN INTERNATIONAL AIRPORT, MA US\", \"DATE\": \"2026-09-27\", \"WDF2\": \"   40\", \"AWND\": \"25.50\", \"WDF5\": \"   50\", \"WT01\": \"    1\", \"TMAX\": \"60\", \"TMIN\": \"56\", \"LATITUDE\": \"42.36057\"}",
       "silver_weather_daily": {
         "weather_station_id": "USW00014739",
         "weather_station_name": "BOSTON LOGAN INTERNATIONAL AIRPORT, MA US",
@@ -532,7 +532,7 @@
         "wt_heavy_fog": false,
         "wt_thunder": false,
         "wt_smoke_haze": false,
-        "source_document_id": "6b1d197956e6f40f7acebdb5",
+        "source_document_id": "6b1da300392b466a73fef49e",
         "bronze_date_loaded": "2026-12-12"
       },
       "gold_daily_weather_ridership": {

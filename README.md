@@ -3,8 +3,9 @@
 An end-to-end, containerized **ELT** pipeline for Boston's Bluebikes bike-share system.
 Three public datasets are bootstrapped into source databases, extracted untouched into an S3
 **bronze** layer, cleaned with **Spark** into **Apache Iceberg** silver tables, integrated into curated
-gold tables registered in the **AWS Glue Data Catalog**, and served through **Amazon Athena** views.
-One `docker compose up` runs everything.
+gold tables registered in the **Glue Data Catalog**, and served through **Athena** saved queries.
+S3, Glue and Athena run locally on **[Floci](https://github.com/floci-io/floci)**, the AWS emulator used
+in class, so no AWS account is needed. One `docker compose up` runs everything.
 
 | | |
 |---|---|
@@ -27,84 +28,84 @@ The final report (slide deck) is in [`report/`](report/) and the business answer
 ## Architecture
 
 ```
- public sources ─► source systems (docker) ─► S3 bronze ─────────────► Spark: silver (Iceberg) ─► Spark: gold (Iceberg) ─► Athena views
- trip CSVs        PostgreSQL 16 public.trips   raw/bluebikes_trips/<date>/trips.csv.gz          bluebikes_silver.*        bluebikes_gold.*        bluebikes_gold.v_*
- GBFS JSON        MongoDB 7 gbfs.*             raw/gbfs_station_information/<date>/*.jsonl      (typed, flattened,        (joined, curated,       (5 views)
-                                               raw/gbfs_system_regions/<date>/*.jsonl            keys normalized,          registered in the
+ public sources ─► source systems (docker) ─► S3 bronze ─────────────► Spark: silver (Iceberg) ─► Spark: gold (Iceberg) ─► Athena saved queries
+ trip CSVs        PostgreSQL 16 public.trips   raw/bluebikes_trips/<date>/trips.csv.gz          bluebikes_silver.*        bluebikes_gold.*        bq1_* / bq2_*
+ GBFS JSON        MongoDB 7 gbfs.*             raw/gbfs_station_information/<date>/*.jsonl      (typed, flattened,        (joined, curated,       (5 queries, workgroup
+                                               raw/gbfs_system_regions/<date>/*.jsonl            keys normalized,          registered in the        primary)
  NOAA JSON        MongoDB 7 noaa.*             raw/noaa_daily_weather/<date>/*.jsonl             de-duplicated)            Glue Data Catalog)
                                                + _manifest.json per dataset/day
+                  └──────────── S3, Glue Data Catalog and Athena: Floci (local AWS emulator, http://floci:4566) ────────────┘
 ```
 
-`docker compose up` → PostgreSQL + MongoDB become healthy → the one-shot `pipeline` container runs
+`docker compose up` → PostgreSQL, MongoDB and Floci become healthy → the one-shot `pipeline` container runs
 [`run_pipeline.sh`](run_pipeline.sh): preflight → Step 2 bootstrap → Step 3 extract/load → Step 4 clean →
 Step 5 integrate → Step 6 validate → Step 7 serve. Every step writes its evidence to
 [`docs/generated/`](docs/generated/).
 
+### AWS services on Floci
+
+| Compose service | Role |
+|---|---|
+| `floci` (`floci/floci:2.6.0`) | S3, Glue Data Catalog, Athena and STS on port 4566; state kept in the `flocidata` volume |
+| `floci-duck` (`floci/floci-duck:0.4.3`) | DuckDB engine that executes Floci's Athena queries, reading the Iceberg files from Floci's S3 |
+
+The pipeline uses the normal AWS APIs (boto3, Iceberg's `GlueCatalog`, Spark's S3A connector). Compose sets
+`AWS_ENDPOINT_URL=http://floci:4566`, `AWS_ACCESS_KEY_ID=000000000000` (Floci reads a 12-digit key as the
+account ID) and the bucket `ds4300-bluebikes`; that endpoint is the only difference from real AWS. As the
+class put it, an emulator shows that the code is correct, not that it is fast or cheap.
+
 ## How to run
 
-Requirements: Docker Desktop (≈ 6 GB RAM for Docker), internet access on the first run.
-
-### Graded run — AWS (S3 + Glue Data Catalog + Athena)
-
-1. Copy the environment template and fill it in:
-   ```bash
-   cp .env.example .env
-   ```
-   * `S3_BUCKET` – a globally unique bucket name (created automatically if it does not exist)
-   * `AWS_REGION` – e.g. `us-east-1`
-   * `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary AWS Academy/SSO credentials,
-     `AWS_SESSION_TOKEN`. The identity needs S3, Glue and Athena permissions.
-2. Run everything:
-   ```bash
-   docker compose up --build
-   ```
-   (`docker compose up --build --exit-code-from pipeline` stops the databases when the pipeline ends and
-   returns its exit code.) The pipeline steps took 3 min 23 s in our offline run once the image was built;
-   AWS mode adds the S3 uploads and Athena queries. The first run also downloads ≈ 180 MB of trip files
-   once into `data/downloads/`.
-3. Results: Athena query results in `results/athena/`, evidence in `docs/generated/` (including
-   `pipeline_run_timings.csv`, the duration of every step).
-4. Rebuild the slide deck from the new results: `python report/build_report.py`
-   (needs `pip install -r report/requirements.txt`; LibreOffice for the PDF export).
-
-### Offline test run — no AWS account needed
+Requirements: Docker Desktop (≈ 6 GB RAM for Docker) and internet access on the first run. No AWS
+account or credentials.
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml up --build --exit-code-from pipeline
+docker compose up --build --exit-code-from pipeline
 ```
 
-Same pipeline, but S3 → a local S3-compatible store (SeaweedFS), Glue → an Iceberg Hadoop catalog, and
-the Athena view SQL is executed with Spark SQL (results in `results/spark_local/`, labeled as such).
+`--exit-code-from pipeline` stops the other containers when the pipeline ends and returns its exit code
+(0 = every step and all 19 validation checks passed). The first run downloads ≈ 180 MB of trip files once
+into `data/downloads/` and pulls the Floci images.
+
+* Results: Athena query results in `results/athena/`, evidence in `docs/generated/` (including
+  `pipeline_run_timings.csv`, the duration of every step).
+* Rebuild the slide deck from the new results: `python report/build_report.py`
+  (needs `pip install -r report/requirements.txt`; LibreOffice for the PDF export).
 
 ### Useful commands
 
 ```bash
 docker compose run --rm pipeline python -m pipeline.step4_clean       # re-run one step
+docker compose up -d floci floci-duck                                 # start Floci alone to look around
+aws --endpoint-url http://localhost:4566 s3 ls s3://ds4300-bluebikes/raw/ --recursive   # needs the AWS CLI
+aws --endpoint-url http://localhost:4566 glue get-tables --database-name bluebikes_gold
 docker exec -it bluebikes-postgres psql -U bluebikes -c "SELECT COUNT(*) FROM trips;"
 docker exec -it bluebikes-mongo mongosh --quiet --eval "db.getSiblingDB('gbfs').station_information.countDocuments()"
 docker compose down -v                                                # remove containers and volumes
 ```
 
+For the `aws` commands, set `AWS_ACCESS_KEY_ID=000000000000`, `AWS_SECRET_ACCESS_KEY=test` and
+`AWS_DEFAULT_REGION=us-east-1` first, so the CLI uses the same Floci account as the pipeline.
+
 ## Repository layout
 
 ```
-docker-compose.yml          source systems + pipeline (AWS mode)
-docker-compose.local.yml    override for the offline test mode
+docker-compose.yml          source systems + Floci (S3, Glue, Athena) + pipeline
 Dockerfile                  Python 3.11 + Java 17 + PySpark 3.5.10 + Iceberg 1.10.2 + S3/Glue connectors
 run_pipeline.sh             runs preflight and Steps 2-7 in order
 pipeline/
   config.py                 all settings (env-driven) and constants (study period, files, table names)
-  common.py, spark_utils.py shared helpers (S3, connections, Spark session, key normalization)
-  preflight.py              configuration / credential / bucket check
+  common.py, spark_utils.py shared helpers (AWS clients, connections, Spark session, key normalization)
+  preflight.py              AWS endpoint / credential / bucket check
   step2_bootstrap_sources.py   download (cached) + load PostgreSQL & MongoDB + baseline counts
   step3_extract_load.py        source -> S3 raw/<dataset>/<date_loaded>/ + manifests (idempotent)
   step4_clean.py               Spark: explicit types, flatten/explode, normalize keys, de-dup -> silver Iceberg
   step5_integrate.py           Spark: joins, join-failure analysis, gold Iceberg tables
   step6_validate.py            counts raw->clean->curated, key checks, record traces
-  step7_serve.py               Glue inventory + Athena views & queries (Spark SQL in offline mode)
-  sql/                         the five Athena view definitions
+  step7_serve.py               Glue inventory + Athena saved queries and their results
+  sql/                         the five saved Athena queries
 docs/                       step-by-step documentation (01-07) + generated evidence
-results/                    query results (athena/ or spark_local/)
+results/athena/             saved-query results (CSV) and the stored SQL
 report/                     slide-deck generator, PPTX and PDF
 data/downloads/             cached source files (trip files are git-ignored and re-downloaded)
 ```
@@ -140,20 +141,22 @@ data/downloads/             cached source files (trip files are git-ignored and 
 | 6 | Curated join keys not null / unique where expected | step6 report §2 |
 | 6 | By-hand trace of three records | [docs/06_validation.md](docs/06_validation.md) + [step6_record_traces.md](docs/generated/step6_record_traces.md) |
 | 6 | Whole pipeline incl. source bootstrap in `docker compose up` | [docker-compose.yml](docker-compose.yml), [run_pipeline.sh](run_pipeline.sh) |
-| 7 | Curated tables registered in Glue Data Catalog | Iceberg `GlueCatalog`; inventory in `docs/generated/step7_query_results.md` — [docs/07_serving.md](docs/07_serving.md) |
-| 7 | ≥ 3 Athena views / saved queries | 5 views in [pipeline/sql/](pipeline/sql/) |
+| 7 | Curated tables registered in Glue Data Catalog | Iceberg `GlueCatalog` (Glue on Floci); inventory in `docs/generated/step7_query_results.md` — [docs/07_serving.md](docs/07_serving.md) |
+| 7 | ≥ 3 Athena views / saved queries | 5 Athena saved queries (named queries) from [pipeline/sql/](pipeline/sql/) |
 | 7 | Query results in the final report | [report/](report/) slide deck |
-| 7 | Business questions answered from the views | docs/07 + slide deck |
+| 7 | Business questions answered from the queries | docs/07 + slide deck |
 | + | Don't spam sources; large data not in git but available | cached downloads; trip files fetched from the public bucket; small GBFS/NOAA snapshots committed |
+| + | Dockerized like the class setup | Docker Compose with Floci, the class's AWS emulator, for S3, Glue and Athena |
 
 ## Verification status
 
-* **Verified, offline mode:** four complete `docker compose up` runs on 2026-12-12 (the first on fresh
-  volumes, the rest same-day re-runs), each exit code 0 with 19/19 validation checks passing and identical
-  counts and query results. The evidence in `docs/generated/` and `results/spark_local/` comes from the
-  final run.
-* **Not yet run, AWS mode:** the S3 + Glue Data Catalog + Athena path is implemented but untested, because no
-  AWS credentials were available. Run it as described in [How to run](#how-to-run), then rebuild the deck.
+* **Verified on Floci:** two complete `docker compose up --build --exit-code-from pipeline` runs on
+  2026-12-12, the first on empty volumes and the second a same-day re-run. Both exited 0 with 19/19
+  validation checks passing and identical counts and query results; the re-run replaced each bronze
+  prefix's 2 objects and updated the 5 saved queries in place. The evidence in `docs/generated/` and
+  `results/athena/` comes from the second run.
+* **Cross-checked:** the Athena results (DuckDB inside Floci) equal the results Spark SQL computed from the
+  same gold tables in earlier test runs, cell by cell.
+* **Not tested:** real AWS. Floci shows the code is correct, not how fast or cheap it would be on AWS.
 
-Details (commands, times, what each mode substitutes):
-[docs/06_validation.md](docs/06_validation.md#verification-status).
+Details (commands, times, checks): [docs/06_validation.md](docs/06_validation.md#verification-status).

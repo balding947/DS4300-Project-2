@@ -1,5 +1,8 @@
 pyspark==3.5.10
-boto3==1.44.23
+# boto3/botocore 1.44.17+ call Athena with its new REST JSON protocol, which Floci 2.6.0 routes to
+# S3 instead of Athena; 1.44.16 still uses Athena's JSON 1.1 protocol, which Floci answers.
+boto3==1.44.16
+botocore==1.44.16
 psycopg[binary]==3.3.10
 pymongo==4.20.3
 requests==2.34.2

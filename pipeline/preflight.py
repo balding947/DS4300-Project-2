@@ -1,28 +1,35 @@
-"""Preflight: fail within seconds (instead of halfway through the pipeline) when the storage
-configuration or the AWS credentials are not usable."""
+"""Preflight: fail within seconds (instead of halfway through the pipeline) when the AWS endpoint
+(Floci), the credentials or the bucket are not usable."""
 from __future__ import annotations
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+import time
+
+from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError
 
 from pipeline import config
-from pipeline.common import ensure_bucket, log, s3_client
+from pipeline.common import aws_client, ensure_bucket, log, s3_client
+
+
+def caller_identity() -> dict:
+    """STS GetCallerIdentity, retried while the endpoint is still starting."""
+    for attempt in range(30):
+        try:
+            return aws_client("sts").get_caller_identity()
+        except EndpointConnectionError:
+            log(f"AWS endpoint not reachable yet (attempt {attempt + 1}), retrying ...")
+            time.sleep(2)
+        except (ClientError, BotoCoreError) as err:
+            raise SystemExit(f"AWS credentials were rejected: {err}") from err
+    raise SystemExit(f"Could not reach the AWS endpoint {config.AWS_ENDPOINT_URL or '(real AWS)'}")
 
 
 def main() -> None:
     config.check_storage_config()
-    if config.IS_AWS:
-        try:
-            ident = boto3.client("sts", region_name=config.AWS_REGION).get_caller_identity()
-        except (ClientError, BotoCoreError) as err:
-            raise SystemExit(
-                f"AWS credentials were rejected: {err}\n"
-                "Check AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for temporary "
-                "Learner Lab credentials, which expire after a few hours) in .env."
-            ) from err
-        log(f"AWS identity OK: account {ident['Account']}, region {config.AWS_REGION}")
+    ident = caller_identity()
+    log(f"AWS services: {config.AWS_TARGET}")
+    log(f"STS identity OK: account {ident['Account']}, region {config.AWS_REGION}")
     ensure_bucket(s3_client())
-    log(f"mode={config.MODE}  bucket=s3://{config.S3_BUCKET}  load date={config.LOAD_DATE}")
+    log(f"bucket=s3://{config.S3_BUCKET}  load date={config.LOAD_DATE}")
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ The fix is to snapshot the feed during the study period (see Limitations in the 
 
 ## 5.3 Curated (gold) Iceberg tables and what one row represents
 
-Namespace `bluebikes_gold` (Glue database in AWS mode). All three tables are rebuilt with
+Namespace `bluebikes_gold` (a Glue database). All three tables are rebuilt with
 `CREATE OR REPLACE` on every run.
 
 ### `bluebikes_gold.trips_enriched` — 1,668,165 rows

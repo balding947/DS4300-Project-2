@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-12T09:52:57+00:00",
-  "bootstrap_started_at": "2026-12-12T09:52:51+00:00",
+  "generated_at": "2026-12-12T19:39:44+00:00",
+  "bootstrap_started_at": "2026-12-12T19:39:26+00:00",
   "downloads": [
     {
       "file": "202607-bluebikes-tripdata.zip",
@@ -36,7 +36,7 @@
       "file": "noaa_daily_summaries_USW00014739_2026-07-01_2026-09-30.json",
       "url": "https://www.ncei.noaa.gov/access/services/data/v1?dataset=daily-summaries&stations=USW00014739&startDate=2026-07-01&endDate=2026-09-30&format=json&units=standard&includeStationName=true&includeStationLocation=1",
       "status": "cached",
-      "bytes": 26785
+      "bytes": 26879
     }
   ],
   "datasets": {
