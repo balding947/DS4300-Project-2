@@ -1,5 +1,7 @@
 -- BQ2: On good riding days (dry, high 65-89 F), which stations turn their docks over most often?
--- Turnover per dock = (departures + arrivals) / GBFS capacity, averaged over good riding days.
+-- Turnover per dock = (departures + arrivals) / GBFS capacity, averaged over the good riding days on which
+-- the station was in service. Only stations in service on at least {min_good_days} good days are ranked, so a
+-- station that opened at the end of the quarter cannot top the list on a handful of days.
 -- Returns the top 15 stations (ties share a rank).
 -- Saved Athena query. Standard SQL (CTEs, window functions): runs on Amazon Athena (Trino) and on Floci's Athena (DuckDB).
 WITH good AS (
@@ -15,6 +17,7 @@ WITH good AS (
     FROM {gold}.station_day_weather
     WHERE is_good_riding_day
     GROUP BY station_id, station_name, region_name, capacity
+    HAVING COUNT(*) >= {min_good_days}
 ),
 other AS (
     SELECT station_id,

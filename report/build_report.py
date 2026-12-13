@@ -74,15 +74,18 @@ L, R, C = PP_ALIGN.LEFT, PP_ALIGN.RIGHT, PP_ALIGN.CENTER
 # One-line purpose of each saved query, and the lines of its SQL quoted on the Step 7 slide. Each excerpt
 # entry names lines that must exist in the saved SQL (matched by substring), so the slide quotes real SQL.
 QUERY_NOTES = {
-    "bq1_ridership_by_precip": ("trips per day by rain category vs. dry days",
-                                [["GROUP BY day_type, precip_category"], ["AS pct_trips_vs_dry"]]),
-    "bq1_ridership_by_temperature": ("trips per dry day by daily-high band",
-                                     [["WHERE precip_category = 'Dry'", "GROUP BY temp_band"], ["AS avg_daily_trips"]]),
+    "bq1_ridership_by_precip": ("trips per day by rain category vs. dry days, same month",
+                                [["ON b.trip_month = d.trip_month", "AND b.day_type = d.day_type"],
+                                 ["AS pct_vs_dry_same_month"]]),
+    "bq1_ridership_by_temperature": ("dry days by daily high vs. 65–89 °F days, same month",
+                                     [["WHERE temp_band IN ('Pleasant (65-79F)', 'Warm (80-89F)')"]]),
+    "bq1_hot_days_vs_expected": ("each dry 90 °F+ day vs. its same-month expectation",
+                                 [["AS pct_vs_expected"]]),
     "bq1_region_weather_sensitivity": ("wet vs. dry departures per dock, by municipality",
-                                       [["GROUP BY region_name, trip_date, precip_category"],
+                                       [["GROUP BY region_name, trip_month, day_type"],
                                         ["AS pct_change_wet_vs_dry"]]),
     "bq2_station_turnover_good_days": ("top 15 stations by dock turnover, good days",
-                                       [["WHERE is_good_riding_day"], ["AS turnover_rank"]]),
+                                       [["WHERE is_good_riding_day", "HAVING COUNT(*) >="], ["AS turnover_rank"]]),
     "bq2_rebalancing_hotspots_good_days": ("top 15 net inflow/outflow per dock, good days",
                                            [["AS net_flow_per_dock"], ["AS imbalance_rank"]]),
 }
@@ -94,6 +97,9 @@ STEP_LABELS = {"pipeline.preflight": "check Floci, credentials, bucket",
                "pipeline.step6_validate": "validate counts, keys, traces",
                "pipeline.step7_serve": "Glue catalog + Athena saved queries"}
 NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
+# A Bluebikes station code starts with a letter for its municipality. GBFS gives no region_id to the
+# stations of these three (checked against the station names in the feed).
+CODE_LETTER_TOWNS = {"T": "Salem", "F": "Medford", "G": "Malden"}
 
 
 # ----------------------------------------------------------------------------- data loading and formatting
@@ -736,6 +742,36 @@ class Template:
         cp.modified = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
 
 
+def band_label(band: str) -> str:
+    """'Pleasant (65-79F)' -> '65–79 °F', '<65F' -> '< 65 °F', '90F+' -> '≥ 90 °F' (the table header says 'Daily high')."""
+    m = re.search(r"\((.*)\)", band)
+    inner = m.group(1) if m else band
+    if inner.startswith("<"):
+        return f"< {inner[1:].rstrip('F')} °F"
+    if inner.endswith("F+"):
+        return f"≥ {inner[:-2]} °F"
+    return inner.replace("-", "–").rstrip("F") + " °F"
+
+
+def heat_summary(hot_days: list[dict]) -> dict:
+    """The hot-day query's spread: worst and best day, and the rest without the two worst days."""
+    ranked = sorted(hot_days, key=lambda r: f(r["pct_vs_expected"]))
+    worst, rest = ranked[:2], ranked[2:]
+
+    def label(r):
+        dt = datetime.strptime(r["trip_date"], "%Y-%m-%d")
+        day = f"{dt:%b} {dt.day}"
+        holiday = r["day_type"] != "Weekday" and r["day_of_week"] not in ("Saturday", "Sunday")
+        return f"{day}, {r['tmax_f']} °F" + (", a holiday" if holiday else "")
+    rest_pct = (100 * (sum(f(r["total_trips"]) for r in rest) / sum(f(r["expected_at_65_89F"]) for r in rest) - 1)
+                if rest else 0.0)
+    return {"days": len(ranked), "worst_pct": f(ranked[0]["pct_vs_expected"]) if ranked else 0.0,
+            "best_pct": f(ranked[-1]["pct_vs_expected"]) if ranked else 0.0,
+            "worst_txt": label(ranked[0]) if ranked else "", "worst_two": [label(r) for r in worst],
+            "worst_two_pct": [f(r["pct_vs_expected"]) for r in worst],
+            "rest_days": len(rest), "rest_pct": rest_pct}
+
+
 # ----------------------------------------------------------------------------- the report
 class Report:
     def __init__(self, d: Data):
@@ -744,6 +780,9 @@ class Report:
         q = d.query
         self.precip = {(r["day_type"], r["precip_category"]): r for r in q("bq1_ridership_by_precip")}
         self.temp = q("bq1_ridership_by_temperature")
+        self.hot_days = q("bq1_hot_days_vs_expected")
+        self.hot = next((r for r in self.temp if r["temp_band"].startswith("Hot")), None)
+        self.heat = heat_summary(self.hot_days)
         self.region = q("bq1_region_weather_sensitivity")
         self.turnover = q("bq2_station_turnover_good_days")
         self.hotspots = q("bq2_rebalancing_hotspots_good_days")
@@ -770,9 +809,19 @@ class Report:
         self.trips = ds["bluebikes_trips"]["count"]
         self.n_st = ds["gbfs_station_information"]["count"]
         self.n_days = ds["noaa_daily_weather"]["count"]
-        self.checks = d.valid["key_checks"] + d.valid["reconciliation"]
+        self.recompute = d.valid.get("source_recomputation", [])
+        self.checks = d.valid["key_checks"] + d.valid["reconciliation"] + self.recompute
         self.passed = sum(1 for c_ in self.checks if c_["result"] == "PASS")
         self.j = d.integ["joins"]
+        self.scope = d.integ["scope"]
+        crossing = [m["rows"] for m in d.baseline["datasets"]["bluebikes_trips"]["rows_by_start_and_end_month"]
+                    if m["start_month"] != m["end_month"]]       # trips that ran past midnight into a new month
+        self.cross_lo, self.cross_hi = (min(crossing), max(crossing)) if crossing else (0, 0)
+        by_letter = self.j["stations_to_regions"].get("stations_null_region_id_by_code_letter", {})
+        towns = [(CODE_LETTER_TOWNS[k], v) for k, v in sorted(by_letter.items(), key=lambda kv: -kv[1])
+                 if k in CODE_LETTER_TOWNS]
+        self.unassigned = ", ".join(f"{t} {v}" for t, v in towns) if towns else "newer service areas"
+        self.unassigned_towns = and_list([t for t, _ in towns]) if towns else "newer service areas"
         self.gold = d.integ["gold_row_counts"]
         self.tc, self.sc = d.clean["bluebikes_trips"], d.clean["gbfs_station_information"]
         self.run_secs = sum(int(r["seconds"]) for r in d.timings)
@@ -859,10 +908,12 @@ class Report:
         self.drop(s, "Text 5", "Text 8", "Text 11")
         m3, tf_, te_ = self.most3, self.top_fill, self.top_empty
         blocks = [
-            (a1, [(pct(self.wk_heavy["pct_trips_vs_dry"]), "weekday trips on heavy-rain days vs. dry weekdays"),
-                  (pct(self.we_heavy["pct_trips_vs_dry"]), "weekend and holiday trips on heavy-rain days vs. dry ones")],
-             [f"Light rain barely moves weekday demand ({pct(self.wk_light['pct_trips_vs_dry'])}); weekend demand falls "
-              f"{pct(self.we_light['pct_trips_vs_dry'])[1:]}",
+            (a1, [(pct(self.wk_heavy["pct_vs_dry_same_month"]), "weekday trips on heavy-rain days vs. dry weekdays "
+                                                                 "of the same month"),
+                  (pct(self.we_heavy["pct_vs_dry_same_month"]), "weekend and holiday trips on heavy-rain days vs. dry ones")],
+             [f"Light rain costs {pct(self.wk_light['pct_vs_dry_same_month'])[1:]} of weekday trips and "
+              f"{pct(self.we_light['pct_vs_dry_same_month'])[1:]} of weekend trips; dry 90{NBSP}°F+ days lose "
+              f"{pct(self.hot['pct_vs_65_89F_same_month'])[1:]}",
               f"Per dock, {and_list([r['region_name'] for r in m3])} lose the most on wet days "
               f"({pct(m3[0]['pct_change_wet_vs_dry'])} to {pct(m3[-1]['pct_change_wet_vs_dry'])}); "
               f"{self.least['region_name']} loses the least ({pct(self.least['pct_change_wet_vs_dry'])})"]),
@@ -1047,12 +1098,14 @@ class Report:
         plain = [month[p["file"]] for p in pf if p["file"].endswith(".csv")]
         feed = ds["gbfs_station_information"]["details"]["feed_last_updated_utc"][:10]
         add_text(s, *a2, [bullet(t) for t in (
-            "Trips arrive as three monthly files: " + ", ".join(f"{month[p['file']]} {p['rows_loaded']:,}" for p in pf)
-            + " rows" + (f"; Bluebikes published {and_list(plain)} as a plain CSV and the other months zipped" if plain else ""),
-            "Nothing was skipped: every row and document is loaded, and values stay as published until Spark types them",
-            f"The GBFS feed is a snapshot from {feed} while the trips are from Q3, so some summer-only stations are "
-            "missing from it (counted in Step 5)",
-            "Downloads are cached in data/downloads, so re-runs reload the databases without requesting the sources again",
+            f"Trips: {NUMBER_WORDS.get(len(pf), len(pf))} monthly files ("
+            + ", ".join(f"{month[p['file']]} {p['rows_loaded']:,}" for p in pf) + " rows)"
+            + (f"; {and_list(plain)} is a plain CSV, the others zipped" if plain else ""),
+            f"Each file holds the trips that ended in its month (July: {self.scope['started_before_period']} started "
+            "June 30). October's is cut by start month, so trips from Sep 30 into Oct 1 are in no file "
+            f"(other month ends: {self.cross_lo}–{self.cross_hi})",
+            "Every row and document loads unchanged; downloads are cached, so re-runs never request the sources again",
+            f"GBFS is a snapshot from {feed}: summer-only stations missing from it are counted in Step 5",
         )], size=11.5, before=4)
         return s
 
@@ -1138,18 +1191,21 @@ class Report:
             bullet(f"Changed {kc['start_station_id']:,} trip starts, {kc['end_station_id']:,} trip ends and {st_changed} "
                    f"GBFS station{'' if st_changed == 1 else 's'}, e.g. "
                    f"'{raw.replace(' ', NBSP)}'{NBSP}→{NBSP}'{raw.strip().upper()}'"),
-            bullet(f"Leading zeros: {t['numeric_only_station_codes']} numeric-only codes, so none to restore; the NOAA "
-                   "station ID stays text"),
-            bullet("Dates: trip_date = calendar date of started_at; padded NOAA values trimmed in all "
-                   f"{self.d.clean['noaa_daily_weather']['rows_with_space_padded_values_trimmed']} rows"),
+            bullet(B("Missing codes: "), f"{t['end_station_ids_restored']:,} trip ends and "
+                   f"{t['start_station_ids_restored']:,} starts had a station name but no code; restored from the one "
+                   "code the trip files use for that name"),
+            bullet(f"Leading zeros: {t['numeric_only_station_codes']} numeric-only codes, none to restore. NOAA values "
+                   f"trimmed in all {self.d.clean['noaa_daily_weather']['rows_with_space_padded_values_trimmed']} rows"),
         ], size=11, before=4, line=1.25)
         add_text(s, *a3, [
             bullet(B("Removed: "), "exact duplicates and rows repeating a key (ride_id; station short_name; region_id; "
-                   f"station + date), as a key must identify one record: {t['duplicate_key_rows_removed']} found"),
-            bullet(B("Flagged, kept: "), "probable duplicates (same times, stations, bike and rider type under a new "
-                   f"ride_id): {t['probable_duplicates_flagged']}"),
-            bullet(B("Also flagged: "), f"{t['duration_outliers_flagged']:,} trips over 24 h and "
-                   f"{t['rows_outside_study_period']} that started before July 1, for queries to filter"),
+                   f"station + date): {t['duplicate_key_rows_removed']} found"),
+            bullet(B("Flagged, kept: "), f"{t['probable_duplicates_flagged']} probable duplicates (same times to the "
+                   f"millisecond, route, bike and rider, new ride_id); {t['near_duplicates_flagged']} near duplicates "
+                   f"(same route within {t['near_duplicate_seconds']}{NBSP}s, mostly people riding together)"),
+            bullet(B("Also flagged: "), f"{t['duration_outliers_flagged']:,} trips over 24 h "
+                   f"({t['duration_outliers_without_end_station']:,} never docked); "
+                   f"{t['rows_started_before_study_period']} that started June 30, counted only as July 1 arrivals"),
         ], size=11, before=4, line=1.25)
         cl = self.d.clean
         stations = [("stations", st["clean_rows"]), ("station_rental_methods", child.get("station_rental_methods", 0)),
@@ -1177,8 +1233,8 @@ class Report:
                    "normalized; two LEFT joins"),
             bullet(B("Stations → regions: "), "region_id; LEFT join, and stations without one become 'Unassigned'"),
             bullet(B("Trips → NOAA: "), "trip_date = weather_date; LEFT join"),
-            bullet(B("Station-days: "), f"active stations × {self.n_days} days (CROSS JOIN), then the day's departures "
-                   "and arrivals by LEFT join, zero-filled"),
+            bullet(B("Station-days: "), "each station × the days from its first to its last trip of the quarter (its "
+                   "service window), then that day's departures and arrivals by LEFT join; 0 on quiet days"),
             bullet(B("Why LEFT joins: "), "every trip stays in gold, and *_matched flags count the failures instead of "
                    "hiding them"),
         ], size=11.5, before=6, line=1.25)
@@ -1191,16 +1247,17 @@ class Report:
                    "trips with no start station"),
             bullet(B("Trips → GBFS end: "), f"{end_lost:,}: the same missing codes plus {st_e['trip_rows_null_station_id']:,} "
                    "trips with no end station"),
-            bullet(B("Trips → NOAA: "), f"{tw['trip_rows_without_weather_day']} trips started on "
-                   f"{next(iter(tw['unmatched_by_trip_date']), 'another day')}, inside the July file"),
+            bullet(B("Trips → NOAA: "), f"{tw['trip_rows_without_weather_day']} trips that started on "
+                   f"{next(iter(tw['unmatched_by_trip_date']), 'another day')}, before the study period, and ended on "
+                   f"{next(iter(tw['unmatched_by_end_date']), 'a study day')}"),
             bullet(B("GBFS → trips: "), f"{st_s['gbfs_stations_with_no_trip_rows']} stations had no Q3 trips (opened later)"),
-            bullet(B("Stations → regions: "), f"{sr['stations_null_region_id']} without a region_id (newer areas such as Salem)"),
+            bullet(B("Stations → regions: "), f"{sr['stations_null_region_id']} without a region_id ({self.unassigned})"),
             para(("Every join, both sides: next slide", {"italic": True, "color": GRAY}), before=6),
         ], size=11.5, before=6, line=1.25)
         desc = [("trips_enriched", "one trip, with its start and end stations' municipality and docks and its day's weather",
                  "both BQs: the trip-level base the other two are aggregated from"),
-                ("station_day_weather", f"one station on one study day (zero-filled): departures, arrivals, net flow, "
-                 "per-dock metrics and the weather", "BQ1 by municipality per dock; BQ2 turnover and imbalance"),
+                ("station_day_weather", "one station on one day of its service window: departures, arrivals, net "
+                 "flow, per-dock metrics and the weather", "BQ1 by municipality per dock; BQ2 turnover and imbalance"),
                 ("daily_weather_ridership", "one study day, system-wide: trips, rider and bike mix, trips per dock, weather",
                  "BQ1: rain and heat")]
         paras = []
@@ -1232,10 +1289,11 @@ class Report:
             ["GBFS → trips", "stations", f"{st_s['gbfs_stations_with_no_trip_rows']}",
              "Opened after Q3 (e.g. Cambridge M32102–M32105) or not in service"],
             ["Trips → NOAA", "trips", f"{tw['trip_rows_without_weather_day']}",
-             "Started 2026-06-30, ended 07-01: the monthly files appear to be split by end time"],
+             "Started June 30 and ended July 1: Bluebikes files a trip under the month it ends. Kept for July 1 "
+             "arrivals; no weather day, by design"],
             ["NOAA → trips", "days", f"{tw['weather_days_without_trips']}", "Every study day has trips"],
             ["Stations → regions", "stations", f"{sr['stations_null_region_id']}",
-             "No region_id: newer areas (Salem, Medford) → 'Unassigned'"],
+             f"No region_id: newer areas ({self.unassigned}) → 'Unassigned'"],
             ["Regions → stations", "regions", f"{len(sr['regions_with_no_stations'])}",
              "Operator or legacy regions (Lyft, Motivate, 8D, Quincy, Hingham)"],
         ]
@@ -1256,8 +1314,8 @@ class Report:
         for r in self.d.valid["counts"]:
             counts.setdefault((r["dataset"], r["stage"][:1]), []).append(r["count"])
         n_child = sum(self.sc["child_tables"].values())
-        diffs = {"bluebikes_trips": f"None: {self.tc['duplicate_key_rows_removed']} duplicates removed; long and "
-                                    "pre-quarter trips are flagged, not dropped",
+        diffs = {"bluebikes_trips": f"None: {self.tc['duplicate_key_rows_removed']} duplicates removed; near "
+                                    "duplicates, long and pre-quarter trips flagged",
                  "gbfs_station_information": f"None; rental_methods exploded into {n_child:,} child rows",
                  "gbfs_system_regions": "None", "noaa_daily_weather": "None"}
         names = {"bluebikes_trips": "Bluebikes trips", "gbfs_station_information": "GBFS stations",
@@ -1267,18 +1325,20 @@ class Report:
         add_table(s, x, y + 0.01, [2.0, 1.15, 1.15, 1.15, 5.65], ["Dataset", "Source", "Raw (S3)", "Clean",
                   "Differences explained"], rows, size=11, row_h=0.3, align=[L, R, R, R, L], max_h=h)
         ax, ay, aw, ah = a2
-        active = counts.get(("gbfs_station_information", "4"), [0])[0]
+        sw = self.d.integ["service_windows"]
         rows = [[("trips_enriched", {"font": MONO, "size": 9.5}), "silver trips + stations, regions, weather",
-                 f"{self.gold['trips_enriched']:,}", "= clean trips: left joins keep every trip"],
+                 f"{self.gold['trips_enriched']:,}", "= clean trips: left joins keep every trip"
+                 if not self.scope["out_of_scope"] else f"= clean trips − {self.scope['out_of_scope']:,} outside Q3"],
                 [("station_day_weather", {"font": MONO, "size": 9.5}), "silver stations × days + trips",
-                 f"{self.gold['station_day_weather']:,}", f"= {active} active stations × {self.n_days} days"],
+                 f"{self.gold['station_day_weather']:,}", f"= {sw['stations']} stations × their days in service"],
                 [("daily_weather_ridership", {"font": MONO, "size": 9.5}), "weather_daily + trips",
                  f"{self.gold['daily_weather_ridership']:,}", f"= {self.n_days} study days, Jul 1–Sep 30"]]
         add_table(s, ax, ay + 0.01, [2.12, 1.75, 0.85, 1.66], ["Curated table", "Built from", "Rows",
                   "Expected rows and why"], [[[r[0]], r[1], r[2], r[3]] for r in rows], size=10.5, row_h=0.3,
                   align=[L, L, R, L], max_h=ah)
         bx, by, bw, bh = a3
-        top = self.stats(s, bx, by, bw, [(f"{self.passed} / {len(self.checks)}", "key and reconciliation checks pass")],
+        top = self.stats(s, bx, by, bw, [(f"{self.passed} / {len(self.checks)}",
+                                          "key, reconciliation and source recount checks pass")],
                          big=22, label_size=11) + 0.14
         uniq = [kc for kc in self.d.valid["key_checks"] if kc["unique_expected"] and kc["table"].split(".")[1].endswith("gold")]
         add_text(s, bx, by + top, bw, bh - top, [
@@ -1340,8 +1400,11 @@ class Report:
                 paras += [para(B(label, color=NAVY), before=0 if i == 0 else 8), para(value, before=1)]
             add_text(s, *self.box(s, box, head, heading=heading), paras, size=11, line=1.25)
         self.drop(s, "Text 5", "Text 8", "Text 11")
-        add_text(s, 0.9, 6.46, 11.54, 0.28, [para((f"All three records meet in gold on {ch['date']}. Full stage-by-stage "
-                 "records: docs/generated/step6_record_traces.md", {"italic": True}))], size=11, color=GRAY)
+        rc = self.recompute
+        recount = (f" {sum(r['result'] == 'PASS' for r in rc)} of {len(rc)} gold numbers match a recount in "
+                   "PostgreSQL." if rc else "")
+        add_text(s, 0.9, 6.46, 11.54, 0.28, [para((f"All three records meet in gold on {ch['date']}.{recount} "
+                 "Records: docs/generated/step6_record_traces.md", {"italic": True}))], size=11, color=GRAY)
         return s
 
     # ---- 12 step 7: serving
@@ -1404,10 +1467,11 @@ class Report:
             ser.format.fill.fore_color.rgb = col
         hide_value_axis(gf.chart)
         add_text(s, x, y + 2.12, w, h - 2.12, [
-            f"Heavy rain cuts trips {pct(self.wk_heavy['pct_trips_vs_dry'])[1:]} on weekdays and "
-            f"{pct(self.we_heavy['pct_trips_vs_dry'])[1:]} on weekends; light rain barely moves weekdays "
-            f"({pct(self.wk_light['pct_trips_vs_dry'])}). Per dock, {and_list([r['region_name'] for r in self.most3])} "
-            "lose the most on wet days."], size=12, line=1.25)
+            f"Heavy rain cuts trips {pct(self.wk_heavy['pct_vs_dry_same_month'])[1:]} on weekdays and "
+            f"{pct(self.we_heavy['pct_vs_dry_same_month'])[1:]} on weekends, light rain "
+            f"{pct(self.wk_light['pct_vs_dry_same_month'])[1:]} and {pct(self.we_light['pct_vs_dry_same_month'])[1:]}, "
+            "each vs. dry days of the same month. Per dock, "
+            f"{and_list([r['region_name'] for r in self.most3])} lose the most on wet days."], size=12, line=1.25)
         x, y, w, h = a2
         add_text(s, x, y, w, 0.4, "Daily dock turnover on good riding days, top 6; dark = on Mass Ave "
                  "(saved query bq2_station_turnover_good_days)", size=10.5, color=GRAY, line=1.2)
@@ -1428,10 +1492,10 @@ class Report:
             f"{short_name(te_['station_name'])} loses {abs(f(te_['avg_daily_net_flow'])):.0f}."], size=12, line=1.25)
         x, y, w, h = a3
         miss = self.j["trips_to_gbfs_start"]["trip_rows_code_not_in_gbfs"] / self.j["total_trips"]
-        cool = next((r for r in self.temp if r["temp_band"].startswith("Cool")), None)
+        heavy = sum(int(r["days"]) for (_, cat), r in self.precip.items() if cat == "Heavy rain")
         lims = [f"GBFS is a December snapshot: {miss:.0%} of Q3 trips start at codes missing from it",
-                "One weather station (Logan) stands in for the whole service area",
-                "Summer only: no snow" + (f" and just {cool['dry_days']} cool dry days" if cool else ""),
+                "One weather station (Logan) and daily rain totals",
+                f"Few extreme days ({heavy} heavy-rain, {self.hot['dry_days']} hot), summer only",
                 "Daily net flow hides intra-day swings (morning drain, evening fill)"]
         cw = (w - 0.3) / 2
         add_text(s, x, y, cw, h, [bullet(t) for t in lims[:2]], size=11, before=2, line=1.2)
@@ -1452,14 +1516,15 @@ class Report:
         most = {r["region_name"] for r in self.most3}
         color_points(plot.series[0], [RED if r["region_name"] in most else NAVY for r in reg])
         hide_value_axis(gf.chart)
-        add_text(sl, x, y + 3.38, w, 0.6, "Red: the three most rain-sensitive municipalities. Wet day = at least 0.01 in of "
-                 "rain at Logan. * Unassigned = stations without a GBFS region_id (mostly Salem and Medford). Saved query "
-                 "bq1_region_weather_sensitivity.", size=10, color=GRAY, line=1.2)
+        add_text(sl, x, y + 3.38, w, 0.6, "Departures per dock on wet days (at least 0.01 in of rain at Logan) vs. dry days "
+                 "of the same month and day type. Red: the three most rain-sensitive. * Unassigned = stations without a "
+                 f"GBFS region_id ({self.unassigned_towns}). Saved query bq1_region_weather_sensitivity.", size=10,
+                 color=GRAY, line=1.2)
         x, y, w, h = add_card(sl, 8.0, 1.68, 4.44, 4.70, heading="Who stops riding, and heat")
         cy = y + 0.14 + self.stats(sl, x, y, w, [
             (f"{pct(self.wk_heavy['pct_casual_vs_dry'])} / {pct(self.wk_heavy['pct_member_vs_dry'])}",
              "casual / member trips, heavy-rain weekdays vs. dry"),
-            (f"{pct(self.wk_light['pct_trips_vs_dry'])} / {pct(self.we_light['pct_trips_vs_dry'])}",
+            (f"{pct(self.wk_light['pct_vs_dry_same_month'])} / {pct(self.we_light['pct_vs_dry_same_month'])}",
              "light rain: weekday / weekend trips vs. dry")], big=20, label_size=10.5)
         bl = self.by_loss
         volume = (f"In volume, {bl[0]['region_name']} loses ≈{n(bl[0]['departures_lost_per_wet_day'])} departures per wet "
@@ -1468,13 +1533,20 @@ class Report:
         vh = paras_h(volume, w, size=11, line=1.25)
         add_text(sl, x, cy, w, vh, volume, size=11, line=1.25)
         cy += vh + 0.16
-        add_text(sl, x, cy, w, 0.22, B("Heat costs riders too (dry days only)", color=NAVY), size=11.5, line=1.2)
+        add_text(sl, x, cy, w, 0.22, B("Heat (dry days only)", color=NAVY), size=11.5, line=1.2)
         cy += 0.28
-        rows = [[r["temp_band"], r["dry_days"], n(r["avg_daily_trips"]), n(r["avg_weekday_trips"])] for r in self.temp]
-        cy += add_table(sl, x, cy, [1.6, 0.6, 0.9, 0.9], ["Daily high", "Days", "Trips/day", "Weekdays"], rows,
-                        size=10.5, row_h=0.26, align=[L, R, R, R]) + 0.1
-        add_text(sl, x, cy, w, y + h - cy, "Weekdays = trips per dry weekday, so the weekday/weekend mix cannot explain "
-                 "the gap. Saved query bq1_ridership_by_temperature.", size=10, color=GRAY, line=1.2)
+        rows = [[band_label(r["temp_band"]), r["dry_days"], n(r["avg_daily_trips"]), n(r["expected_at_65_89F"]),
+                 pct(r["pct_vs_65_89F_same_month"], 1)] for r in self.temp]
+        cy += add_table(sl, x, cy, [1.0, 0.55, 0.78, 0.9, 0.77], ["Daily high", "Days", "Trips", "Expected", "vs."],
+                        rows, size=10, row_h=0.25, align=[L, R, R, R, R]) + 0.08
+        hs = self.heat
+        note = (f"Expected = average dry 65–89 °F day of the same month and day type. Hot days range from "
+                f"{pct(hs['worst_pct'], 1)} ({hs['worst_txt']}) to {pct(hs['best_pct'], 1)}; without the two worst the "
+                f"other {hs['rest_days']} average {pct(hs['rest_pct'], 1)}. Queries bq1_ridership_by_temperature, "
+                "bq1_hot_days_vs_expected.")
+        add_text(sl, x, cy, w, y + h - cy, note, size=9.5, color=GRAY, line=1.2)
+        if cy + paras_h(note, w, size=9.5, line=1.2) > y + h + 0.02:
+            warn(sl, "the heat note does not fit the card")
         return sl
 
     def findings_bq2(self, src):
@@ -1650,29 +1722,47 @@ class Report:
             add_table(sl, x, y, col_w, head, chunk, size=10, row_h=0.24, align=[L, L, R, L], max_h=h)
         keys = v["key_checks"]
         rows = [[kc["table"].replace("lake.", ""), kc["key"], kc["filter"] or "–", f"{kc['rows']:,}", kc["null_keys"],
-                 "–" if kc["duplicate_keys"] is None else kc["duplicate_keys"], kc["result"], kc["note"]] for kc in keys]
+                 "–" if kc["duplicate_keys"] is None else kc["duplicate_keys"], kc["result"],
+                 kc["note"].replace("`", "")] for kc in keys]   # notes carry markdown code marks
         col_w = [2.65, 1.95, 1.5, 0.8, 0.55, 0.6, 0.62, 2.43]
         head = ["Table", "Key", "Filter", "Rows", "Nulls", "Dupes", "Result", "Note"]
         title = f"Key Checks: {sum(kc['result'] == 'PASS' for kc in keys)} of {len(keys)} Pass"
         for sl, chunk, (x, y, w, h) in frames(title, pages(rows, col_w, 9.5, 0.22, 4.3, head)):
             add_table(sl, x, y, col_w, head, chunk, size=9.5, row_h=0.22, align=[L, L, L, R, R, R, C, L], max_h=h)
         recon = v["reconciliation"]
-        shows = {"SUM(daily.total_trips)": "the daily table counts every study-period trip exactly once",
+        shows = {"trips_enriched rows": "the left joins neither drop nor duplicate a trip",
+                 "SUM(daily.total_trips)": "the daily table counts every study-period trip exactly once",
                  "SUM(station_day.departures)": "each matched departure lands in exactly one station-day",
-                 "SUM(station_day.arrivals)": "the same for arrivals",
+                 "SUM(station_day.arrivals)": "the same for arrivals, on the day they ended",
                  "SUM(daily.trips_from_gbfs_stations)": "the two gold aggregates agree with each other",
-                 "station_day rows": "the station-day grid is complete: zero-filled, no gaps",
+                 "station_day rows =": "every station has one row per day of its service window",
+                 "station_day rows outside": "and none outside it",
+                 "SUM(daily.docks_in_service)": "docks in service per day agree with the station-days",
                  "daily rows": "one row for every day of the study period"}
         rows = [[r["check"], f"{r['left']:,}", f"{r['right']:,}", r["result"],
                  next((t for k, t in shows.items() if r["check"].startswith(k)), "")] for r in recon]
         col_w, head = [4.65, 1.05, 1.05, 0.8, 3.55], ["Check (left = right)", "Left", "Right", "Result", "What it shows"]
         title = f"Reconciliation Checks: {sum(r['result'] == 'PASS' for r in recon)} of {len(recon)} Pass"
         for sl, chunk, (x, y, w, h) in frames(title, [rows]):
-            th = add_table(sl, x, y, col_w, head, chunk, size=10.5, row_h=0.34, align=[L, R, R, C, L], max_h=h - 0.6)
-            add_text(sl, x, y + th + 0.18, w, 0.42, [para((
+            th = add_table(sl, x, y, col_w, head, chunk, size=10, row_h=0.3, align=[L, R, R, C, L], max_h=h - 0.5)
+            add_text(sl, x, y + th + 0.14, w, 0.36, [para((
                 "Each check computes the same quantity two independent ways; Step 6 stops the pipeline with a "
-                f"non-zero exit code if any of the {len(self.checks)} key and reconciliation checks fails.",
-                {"italic": True}))], size=11, color=GRAY, line=1.25)
+                f"non-zero exit code if any of the {len(self.checks)} checks fails.", {"italic": True}))],
+                size=10.5, color=GRAY, line=1.2)
+        if self.recompute:
+            rows = [[r["check"].split("  vs  ")[0], r["check"].split("  vs  ")[1], f"{r['source_count']:,}",
+                     f"{r['gold']:,}", r["result"]] for r in self.recompute]
+            col_w, head = [4.2, 4.6, 0.85, 0.85, 0.6], ["Counted in PostgreSQL (plain SQL)", "Gold number", "Source",
+                                                         "Gold", "Result"]
+            title = (f"Source Recounts: {sum(r['result'] == 'PASS' for r in self.recompute)} of {len(self.recompute)} "
+                     "Pass")
+            for sl, chunk, (x, y, w, h) in frames(title, [rows]):
+                th = add_table(sl, x, y, col_w, head, chunk, size=10, row_h=0.32, align=[L, L, R, R, C], max_h=h - 0.9)
+                add_text(sl, x, y + th + 0.16, w, 0.7, [para((
+                    "The traced records' gold numbers counted again from the trips table in PostgreSQL, with no "
+                    "pipeline code: station codes trimmed and upper-cased in SQL, missing end codes restored from the "
+                    "station name by the same rule as Step 4, probable duplicates subtracted. The SQL of each count: "
+                    "docs/generated/step6_record_traces.md.", {"italic": True}))], size=10.5, color=GRAY, line=1.25)
         return slides
 
     def app_run(self, src):
@@ -1709,12 +1799,18 @@ class Report:
         x, y, w, h = add_card(sl, 7.25, 1.68, 5.19, 4.70, heading="How the results were verified")
         when = self.d.timings[0]["started_utc"][:10] if self.d.timings else self.d.bronze["load_date"]
         rerun = any(m["objects_replaced_in_prefix"] for m in self.d.bronze["manifests"])
+        refs = [dl.get("matches_reference") for dl in self.d.baseline["downloads"]]
+        sha_note = (f"All {len(refs)} source files match the SHA-256 of the copies behind these results"
+                    if refs and all(r is True for r in refs) else
+                    f"{sum(r is not True for r in refs)} of {len(refs)} source files differ from (or have no) "
+                    "reference SHA-256: the counts may differ from the documented run")
         add_text(sl, x, y, w, h, [
-            bullet(f"{when}: one run from empty volumes and a same-day re-run" + (" (the recorded one)" if rerun else "")
-                   + "; both exited 0 with identical counts and query results"),
+            bullet(f"{when}: run from a fresh copy on empty volumes, then re-run the same day"
+                   + (" (recorded)" if rerun else "") + "; both exit 0 with identical results"),
             bullet(f"{self.passed} of {len(self.checks)} validation checks pass; any failure stops the run with a "
                    "non-zero exit code"),
             bullet("Athena's results (DuckDB inside Floci) match Spark SQL on the same gold tables, cell by cell"),
+            bullet(sha_note),
             bullet("An emulator shows the code is correct, not how fast or cheap it would be on real AWS"),
             para(B("Next steps", color=NAVY), size=14, before=14),
             bullet("Snapshot GBFS daily so station attributes match each trip date"),
@@ -1757,8 +1853,17 @@ def answers_markdown(d: Data) -> str:
     reg_lines = "\n".join(f"| {r['region_name']} | {r['docks']} | {r['dry_departures_per_dock']} | "
                           f"{r['light_rain_departures_per_dock']} | {r['heavy_rain_departures_per_dock']} | "
                           f"{pct(r['pct_change_wet_vs_dry'], 1)} | {n(r['departures_lost_per_wet_day'])} |" for r in region)
-    temp_lines = "\n".join(f"| {r['temp_band']} | {r['dry_days']} | {n(r['avg_daily_trips'])} | {n(r['avg_weekday_trips'])} | "
-                           f"{f(r['casual_share']):.1%} |" for r in temp)
+    def months(r):
+        return r["first_month"] if r["first_month"] == r["last_month"] else f"{r['first_month']} to {r['last_month']}"
+    temp_lines = "\n".join(f"| {r['temp_band']} | {r['dry_days']} | {months(r)} | "
+                           f"{n(r['avg_daily_trips'])} | {n(r['expected_at_65_89F'])} | "
+                           f"{pct(r['pct_vs_65_89F_same_month'], 1)} | {pct(r['worst_day_pct'], 1)} to "
+                           f"{pct(r['best_day_pct'], 1)} | {f(r['casual_share']):.1%} |" for r in temp)
+    hot_days = d.query("bq1_hot_days_vs_expected")
+    hot_day_lines = "\n".join(f"| {r['trip_date']} | {r['day_of_week']} | {r['day_type']} | {r['tmax_f']} | "
+                               f"{n(r['total_trips'])} | {n(r['expected_at_65_89F'])} | {pct(r['pct_vs_expected'], 1)} |"
+                               for r in hot_days)
+    hs = heat_summary(hot_days)
     turn_lines = "\n".join(f"| {r['turnover_rank']} | {r['station_name']} | {r['region_name']} | {r['capacity']} | "
                            f"{r['turnover_per_dock_good_days']} | {r['turnover_per_dock_other_days']} |" for r in turnover)
     hot_lines = "\n".join(f"| {r['imbalance_rank']} | {r['station_name']} | {r['region_name']} | {r['capacity']} | "
@@ -1766,10 +1871,6 @@ def answers_markdown(d: Data) -> str:
     hot = max(hotspots, key=lambda r: f(r["avg_daily_net_flow"]))
     cold = min(hotspots, key=lambda r: f(r["avg_daily_net_flow"]))
     hot_temp = next(r for r in temp if r["temp_band"].startswith("Hot"))
-    warm = [r for r in temp if r["temp_band"].startswith(("Pleasant", "Warm"))]
-    warm_avg = sum(f(r["avg_daily_trips"]) * int(r["dry_days"]) for r in warm) / sum(int(r["dry_days"]) for r in warm)
-    warm_wd = sum(f(r["avg_weekday_trips"]) * int(r["weekdays"]) for r in warm) / sum(int(r["weekdays"]) for r in warm)
-    hot_wd = f(hot_temp["avg_weekday_trips"])
     named = [r for r in region if not r["region_name"].startswith("Unassigned")]
     by_pct = sorted(named, key=lambda r: f(r["pct_change_wet_vs_dry"]))
     by_loss = sorted(named, key=lambda r: -f(r["departures_lost_per_wet_day"]))
@@ -1785,31 +1886,47 @@ _Source: {d.engine_note}. Regenerated by `python report/build_report.py`; tables
 
 ## BQ1 - How much does wet or extreme weather reduce demand, and which municipalities lose the most rides per dock?
 
-* **Rain.** On heavy-rain days (>= 0.25 in) the system averaged {n(wk['avg_daily_trips'])} trips per weekday versus
-  {n(precip[('Weekday', 'Dry')]['avg_daily_trips'])} on dry weekdays (**{pct(wk['pct_trips_vs_dry'], 1)}**), and
-  {n(we['avg_daily_trips'])} versus {n(precip[('Weekend/Holiday', 'Dry')]['avg_daily_trips'])} on weekends/holidays
-  (**{pct(we['pct_trips_vs_dry'], 1)}**). Light rain barely changed weekday demand ({pct(wl['pct_trips_vs_dry'], 1)}) but
-  clearly reduced weekend demand ({pct(wel['pct_trips_vs_dry'], 1)}). Casual riders drop more than members on heavy-rain weekdays
-  ({pct(wk['pct_casual_vs_dry'], 1)} vs {pct(wk['pct_member_vs_dry'], 1)}).
-* **Heat.** On dry days with a high of 90 F or more the system averaged {n(hot_temp['avg_daily_trips'])} trips/day versus
-  about {n(warm_avg)} on 65-89 F dry days ({pct(100 * (f(hot_temp['avg_daily_trips']) - warm_avg) / warm_avg, 1)}); on weekdays
-  only, {n(hot_wd)} versus about {n(warm_wd)} ({pct(100 * (hot_wd - warm_wd) / warm_wd, 1)}), so the weekday/weekend mix does
-  not explain the gap.
-* **Municipalities.** {'Every' if every else 'Almost every'} municipality loses demand on wet days (>= 0.01 in). Per dock,
-  the most weather-sensitive are {names(by_pct[:3])}; the least are {names(by_pct[::-1][:3])}. In absolute terms
+Every weather day is compared with its *expected* demand: the average dry day (for heat: dry 65-89 F day) of the
+same month and day type. Riding grows from July to September as students return, most wet days fall in September
+and every hot day in July or August, so a plain average per weather category would partly measure the month.
+
+* **Rain.** On heavy-rain days (>= 0.25 in) the system averaged {n(wk['avg_daily_trips'])} trips per weekday against
+  {n(wk['expected_if_dry'])} expected from dry weekdays of the same months (**{pct(wk['pct_vs_dry_same_month'], 1)}**), and
+  {n(we['avg_daily_trips'])} against {n(we['expected_if_dry'])} on weekends/holidays (**{pct(we['pct_vs_dry_same_month'], 1)}**).
+  Light rain cost less: {pct(wl['pct_vs_dry_same_month'], 1)} on weekdays and {pct(wel['pct_vs_dry_same_month'], 1)} on
+  weekends. Casual riders drop more than members on heavy-rain weekdays
+  ({pct(wk['pct_casual_vs_dry'], 1)} vs {pct(wk['pct_member_vs_dry'], 1)}). Against all dry days instead of same-month ones
+  the light-rain weekday effect would look smaller ({pct(wl['pct_vs_all_dry_days'], 1)}).
+* **Heat.** Dry days with a high of 90 F or more averaged {n(hot_temp['avg_daily_trips'])} trips against
+  {n(hot_temp['expected_at_65_89F'])} expected (**{pct(hot_temp['pct_vs_65_89F_same_month'], 1)}**, {hot_temp['dry_days']} days). The
+  effect is uneven: the two worst days ({'; '.join(hs['worst_two'])}) fell {pct(hs['worst_two_pct'][0], 1)} and
+  {pct(hs['worst_two_pct'][1], 1)}, while the other {hs['rest_days']} hot days averaged {pct(hs['rest_pct'], 1)}. Heat costs
+  demand, but with {hs['days']} hot days, a holiday among them, the size of the effect is uncertain.
+* **Municipalities.** {'Every' if every else 'Almost every'} municipality loses demand on wet days (>= 0.01 in) compared with
+  dry days of the same month and day type. Per dock, the most weather-sensitive are {names(by_pct[:3])}; the least are
+  {names(by_pct[::-1][:3])}. In absolute terms
   {by_loss[0]['region_name']} and {by_loss[1]['region_name']} lose the most departures (about
   {n(by_loss[0]['departures_lost_per_wet_day'])} and {n(by_loss[1]['departures_lost_per_wet_day'])} per wet day) because they
   hold most of the docks.
+
+The departures-per-dock columns are plain averages over the quarter; "wet vs dry" compares each wet day with the
+municipality's dry days of the same month and day type.
 
 | Municipality | Docks | Dry dep./dock | Light-rain dep./dock | Heavy-rain dep./dock | Wet vs dry | Departures lost per wet day |
 |---|---|---|---|---|---|---|
 {reg_lines}
 
-Dry days only, by daily high:
+Dry days only, by daily high (expected = average dry 65-89 F day of the same month and day type):
 
-| Daily high | Dry days | Trips/day | Weekday trips/day | Casual share |
-|---|---|---|---|---|
+| Daily high | Dry days | Months | Trips/day | Expected | vs. expected | Single days | Casual share |
+|---|---|---|---|---|---|---|---|
 {temp_lines}
+
+Every dry day of 90 F or more:
+
+| Date | Day | Day type | High (F) | Trips | Expected | vs. expected |
+|---|---|---|---|---|---|---|
+{hot_day_lines}
 
 ## BQ2 - On good riding days, which stations are under the most pressure?
 

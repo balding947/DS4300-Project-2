@@ -1,7 +1,8 @@
 """Step 2 - Set up and bootstrap the source systems.
 
 1. Download each public source file once into data/downloads (cached: an existing file is never
-   requested again, so re-running the pipeline does not spam the data providers).
+   requested again, so re-running the pipeline does not spam the data providers) and check its
+   SHA-256 against the files the documented results come from.
 2. Load the Bluebikes trip CSVs into PostgreSQL (fixed 13-column tabular data -> relational table).
 3. Load the GBFS JSON feeds and the NOAA daily-weather JSON into MongoDB (JSON documents ->
    document store; nested objects, arrays and optional fields are kept exactly as published).
@@ -12,6 +13,7 @@ files, so the source systems always end up in the same state.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from datetime import datetime, timezone
@@ -22,6 +24,25 @@ from pipeline import config
 from pipeline.common import (
     log, md_table, mongo_client, pg_connect, run_header, utc_now_iso, write_json, write_markdown,
 )
+
+
+def sha256_of(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_reference(item: dict) -> dict:
+    """Compare a downloaded file with the SHA-256 of the copy the documented results come from."""
+    ref = config.SOURCE_SHA256.get(item["file"])
+    item["sha256"] = sha256_of(config.DOWNLOAD_DIR / item["file"])
+    item["matches_reference"] = None if ref is None else item["sha256"] == ref
+    if item["matches_reference"] is False:
+        log(f"WARNING    {item['file']} differs from the reference copy (SHA-256 {item['sha256'][:12]}... "
+            f"expected {ref[:12]}...): the source was re-published, so counts will differ from docs/")
+    return item
 
 TRIPS_DDL = """
 DROP TABLE IF EXISTS public.trips;
@@ -69,7 +90,7 @@ def download_all() -> list[dict]:
         (config.GBFS_REGIONS_URL, config.GBFS_REGIONS_FILE),
         (config.NOAA_URL, config.NOAA_FILE),
     ]
-    return [download(url, name) for url, name in items]
+    return [check_reference(download(url, name)) for url, name in items]
 
 
 # ------------------------------------------------------------------------------ PostgreSQL
@@ -87,9 +108,26 @@ def open_trip_csv(file_name: str):
     return open(path, "rb"), path.name
 
 
+MONTHS_SQL = ("SELECT to_char(started_at, 'YYYY-MM'), to_char(ended_at, 'YYYY-MM'), COUNT(*) "
+              "FROM public.trips GROUP BY 1, 2")
+
+
+def filing_rule(cells: dict) -> str:
+    """How Bluebikes cut one monthly file, from its rows per (start month, end month)."""
+    starts, ends = {s for s, _ in cells}, {e for _, e in cells}
+    if len(starts) == 1 and len(ends) == 1:
+        return "one month; no trip crosses a month boundary"
+    if len(ends) == 1:
+        return f"by end month: every trip ended in {next(iter(ends))}"
+    if len(starts) == 1:
+        return f"by start month: every trip started in {next(iter(starts))}"
+    return "mixed start and end months"
+
+
 def load_trips() -> dict:
     cols = ", ".join(config.TRIP_COLUMNS)
     per_file = []
+    seen: dict = {}
     with pg_connect() as conn, conn.cursor() as cur:
         cur.execute(TRIPS_DDL)
         for file_name in config.TRIP_FILES:
@@ -101,14 +139,25 @@ def load_trips() -> dict:
                 while chunk := stream.read(1 << 20):
                     copy.write(chunk)
             rows = cur.rowcount
-            per_file.append({"file": file_name, "csv_member": member, "rows_loaded": rows})
-            log(f"postgres   {file_name}: {rows:,} rows")
+            # The rows this file added per (start month, end month): the table's breakdown now minus before.
+            # It shows how Bluebikes cut the file, which decides which trips sit at the study period's edges.
+            cur.execute(MONTHS_SQL)
+            now = {(s, e): n for s, e, n in cur.fetchall()}
+            added = {k: n - seen.get(k, 0) for k, n in sorted(now.items()) if n != seen.get(k, 0)}
+            seen = now
+            per_file.append({"file": file_name, "csv_member": member, "rows_loaded": rows,
+                             "filed": filing_rule(added),
+                             "rows_by_start_and_end_month": [{"start_month": s, "end_month": e, "rows": n}
+                                                             for (s, e), n in added.items()]})
+            log(f"postgres   {file_name}: {rows:,} rows ({per_file[-1]['filed']})")
         cur.execute("SELECT COUNT(*) FROM public.trips")
         total = cur.fetchone()[0]
         cur.execute("SELECT version()")
         version = cur.fetchone()[0].split(",")[0]
         conn.commit()
-    return {"table": "bluebikes.public.trips", "rows": total, "per_file": per_file, "server": version}
+    months = [{"start_month": s, "end_month": e, "rows": n} for (s, e), n in sorted(seen.items())]
+    return {"table": "bluebikes.public.trips", "rows": total, "per_file": per_file, "server": version,
+            "rows_by_start_and_end_month": months}
 
 
 # ------------------------------------------------------------------------------ MongoDB
@@ -165,7 +214,8 @@ def main() -> None:
         "downloads": downloads,
         "datasets": {
             "bluebikes_trips": {"source_system": pg["server"], "object": pg["table"],
-                                "count": pg["rows"], "unit": "rows", "per_file": pg["per_file"]},
+                                "count": pg["rows"], "unit": "rows", "per_file": pg["per_file"],
+                                "rows_by_start_and_end_month": pg["rows_by_start_and_end_month"]},
             "gbfs_station_information": {"source_system": mongo["server"], "object": "gbfs.station_information",
                                          "count": mongo["gbfs.station_information"]["documents"], "unit": "documents",
                                          "details": mongo["gbfs.station_information"]},
@@ -180,17 +230,28 @@ def main() -> None:
     write_json("step2_baseline_counts.json", baseline)
 
     rows = [[name, d["source_system"], d["object"], d["count"], d["unit"]] for name, d in baseline["datasets"].items()]
-    file_rows = [[p["file"], p["csv_member"], p["rows_loaded"]] for p in pg["per_file"]]
-    dl_rows = [[d["file"], d["status"], d["bytes"]] for d in downloads]
+    file_rows = [[p["file"], p["csv_member"], p["rows_loaded"], p["filed"]] for p in pg["per_file"]]
+    month_rows = [[p["file"], m["start_month"], m["end_month"], m["rows"]]
+                  for p in pg["per_file"] for m in p["rows_by_start_and_end_month"]]
+    dl_rows = [[d["file"], d["status"], d["bytes"], d["sha256"],
+                {True: "yes", False: "NO - re-published?", None: "no reference"}[d["matches_reference"]]]
+               for d in downloads]
     gbfs = mongo["gbfs.station_information"]
     md = (
         run_header("Step 2 - Source-system baseline counts")
         + "\n## Baseline counts\n\n" + md_table(["dataset", "source system", "object", "count", "unit"], rows)
-        + "\n\n## Trip rows loaded per published file\n\n" + md_table(["file", "CSV inside", "rows"], file_rows)
+        + "\n\n## Trip rows loaded per published file\n\n"
+        + md_table(["file", "CSV inside", "rows", "how the file is cut"], file_rows)
+        + "\n\n## Trip rows per file by start month and end month\n\nEach Q3 file holds the trips that *ended* in "
+          "its month, so the July file also holds trips that started on June 30. A trip that started on "
+          f"{config.STUDY_END} and ended in October is in none of these files (Bluebikes cut its October file by "
+          "start month; see docs/02_source_systems.md).\n\n"
+        + md_table(["file", "start month", "end month", "rows"], month_rows)
         + f"\n\nGBFS snapshot `last_updated` = {gbfs['feed_last_updated_epoch']} "
           f"({gbfs['feed_last_updated_utc']}); NOAA dates {mongo['noaa.daily_summaries']['first_date']} .. "
           f"{mongo['noaa.daily_summaries']['last_date']}.\n"
-        + "\n## Source downloads (cached in data/downloads)\n\n" + md_table(["file", "status", "bytes"], dl_rows)
+        + "\n## Source downloads (cached in data/downloads)\n\n"
+        + md_table(["file", "status", "bytes", "SHA-256", "same as the documented run's copy"], dl_rows)
     )
     write_markdown("step2_baseline_counts.md", md)
     log("step 2 complete")

@@ -2,16 +2,34 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from pipeline import config
 
-# Letters with diacritical marks -> plain ASCII letter (used for join-key normalization).
-_ACCENTED = "ÀÁÂÃÄÅàáâãäåÈÉÊËèéêëÌÍÎÏìíîïÒÓÔÕÖØòóôõöøÙÚÛÜùúûüÝýÿÑñÇçŠšŽž"
-_PLAIN = "AAAAAAaaaaaaEEEEeeeeIIIIiiiiOOOOOOooooooUUUUuuuuYyyNnCcSsZz"
-assert len(_ACCENTED) == len(_PLAIN)
+
+def _diacritic_map() -> tuple[str, str]:
+    """Every Latin letter with a diacritical mark (U+00C0-U+024F) -> its plain ASCII letter.
+
+    Built from Unicode's own decompositions (NFKD 'é' = 'e' + combining acute), plus the few letters that
+    have no decomposition (Ø, Đ, Ł, Ħ, ...), so no accented letter is missed by a hand-typed list.
+    """
+    extra = {"Ø": "O", "ø": "o", "Đ": "D", "đ": "d", "Ł": "L", "ł": "l", "Ħ": "H", "ħ": "h", "Ŧ": "T", "ŧ": "t",
+             "Ɨ": "I", "ɨ": "i", "Ƶ": "Z", "ƶ": "z", "Ð": "D", "ð": "d"}
+    src, dst = [], []
+    for cp in range(0x00C0, 0x0250):
+        ch = chr(cp)
+        base = extra.get(ch) or unicodedata.normalize("NFKD", ch)[0]
+        if base != ch and base.isascii() and base.isalpha():
+            src.append(ch)
+            dst.append(base)
+    return "".join(src), "".join(dst)
+
+
+_ACCENTED, _PLAIN = _diacritic_map()
+_COMBINING_MARKS = r"[̀-ͯ]"   # decomposed accents ('e' followed by U+0301) are removed outright
 
 
 def build_spark(app_name: str) -> SparkSession:
@@ -93,7 +111,8 @@ def normalize_key(col) -> Column:
     the ones in NOAA station id USW00014739 are preserved.
     """
     c = F.col(col) if isinstance(col, str) else col
-    key = F.upper(F.regexp_replace(F.translate(c, _ACCENTED, _PLAIN), r"\s+", ""))
+    plain = F.regexp_replace(F.translate(c, _ACCENTED, _PLAIN), _COMBINING_MARKS, "")
+    key = F.upper(F.regexp_replace(plain, r"\s+", ""))
     return F.when(key == "", F.lit(None)).otherwise(key)
 
 

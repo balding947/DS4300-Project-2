@@ -115,6 +115,7 @@ def clean_trips(spark: SparkSession, s3) -> dict:
         F.col("raw_end_lat").cast("double").alias("end_lat"),
         F.col("raw_end_lng").cast("double").alias("end_lng"),
     ).persist()
+    cached = typed
     raw_rows = typed.count()
     failures = cast_failures(typed, {
         "started_at": ("_started", "raw_started_at"), "ended_at": ("_ended", "raw_ended_at"),
@@ -130,7 +131,24 @@ def clean_trips(spark: SparkSession, s3) -> dict:
         F.col("raw_start_station_id").isNotNull() & ~F.col("raw_start_station_id").eqNullSafe(F.col("start_station_id"))
     ).select("raw_start_station_id").distinct().limit(5).collect()]
 
-    duration = F.unix_timestamp("_ended") - F.unix_timestamp("_started")
+    # Restore missing station codes. Some e-bike trips carry a station *name* but no code. The trip files
+    # themselves say which code each name belongs to; a name used with exactly one code gives that code back.
+    pairs = (typed.select(F.col("start_station_name").alias("nm"), F.col("start_station_id").alias("code"))
+             .union(typed.select(F.col("end_station_name").alias("nm"), F.col("end_station_id").alias("code")))
+             .dropna().distinct())
+    name_to_code = (pairs.groupBy("nm").agg(F.countDistinct("code").alias("codes"), F.min("code").alias("code"))
+                    .filter("codes = 1").select("nm", "code"))
+    ambiguous_names = pairs.groupBy("nm").agg(F.countDistinct("code").alias("codes")).filter("codes > 1").count()
+    for side in ("start", "end"):
+        lookup = F.broadcast(name_to_code.select(F.col("nm").alias(f"_{side}_nm"), F.col("code").alias(f"_{side}_code")))
+        typed = typed.join(lookup, F.col(f"{side}_station_name") == F.col(f"_{side}_nm"), "left")
+        restored = F.col(f"{side}_station_id").isNull() & F.col(f"_{side}_code").isNotNull()
+        typed = (typed.withColumn(f"{side}_station_id_restored", restored)
+                 .withColumn(f"{side}_station_id", F.coalesce(f"{side}_station_id", f"_{side}_code"))
+                 .drop(f"_{side}_nm", f"_{side}_code"))
+
+    # Duration from the millisecond timestamps (unix_timestamp() would drop the milliseconds).
+    duration = F.col("_ended").cast("double") - F.col("_started").cast("double")
     df = typed.select(
         "ride_id", "rideable_type", "member_casual",
         F.col("_started").cast("timestamp_ntz").alias("started_at"),
@@ -141,9 +159,13 @@ def clean_trips(spark: SparkSession, s3) -> dict:
         F.round(duration / 60.0, 2).alias("duration_minutes"),
         "start_station_id", "start_station_name", "start_lat", "start_lng",
         "end_station_id", "end_station_name", "end_lat", "end_lng",
+        "start_station_id_restored", "end_station_id_restored",
         ((duration > config.OUTLIER_TRIP_SECONDS) | (duration < 0)).alias("is_duration_outlier"),
         F.to_date("_started").between(F.lit(config.STUDY_START), F.lit(config.STUDY_END)).alias("in_study_period"),
+        F.to_date("_ended").between(F.lit(config.STUDY_START), F.lit(config.STUDY_END)).alias("ended_in_study_period"),
         F.lit(load_date).cast("date").alias("bronze_date_loaded"),
+        F.col("_started").cast("double").alias("_start_s"),   # helpers for the near-duplicate check
+        F.col("_ended").cast("double").alias("_end_s"),
     )
     df, dup = dedupe(df, ["ride_id"], ["started_at", "ended_at"])
     # Logical duplicates: same timestamps (ms precision), stations, bike and rider type but a
@@ -151,25 +173,49 @@ def clean_trips(spark: SparkSession, s3) -> dict:
     logical = ["started_at", "ended_at", "start_station_id", "end_station_id", "rideable_type", "member_casual"]
     df = df.withColumn("is_probable_duplicate",
                        F.row_number().over(Window.partitionBy(*logical).orderBy("ride_id")) > 1)
+    # Near duplicates: the previous trip on the same route, bike and rider type started AND ended within
+    # NEAR_DUPLICATE_SECONDS. Most look like friends riding together, so they stay in the demand counts;
+    # the flag lets an analyst exclude them.
+    route = Window.partitionBy("start_station_id", "end_station_id", "rideable_type", "member_casual") \
+        .orderBy("_start_s", "ride_id")
+    close = F.lit(config.NEAR_DUPLICATE_SECONDS)
+    df = (df.withColumn("is_near_duplicate", F.coalesce(
+              (F.abs(F.col("_start_s") - F.lag("_start_s").over(route)) <= close)
+              & (F.abs(F.col("_end_s") - F.lag("_end_s").over(route)) <= close)
+              & ~F.col("is_probable_duplicate"), F.lit(False)))
+          .drop("_start_s", "_end_s"))
 
     clean_rows = write_iceberg(df, SILVER, "trips")
     t = spark.table(tbl(SILVER, "trips"))
     flags = t.agg(
         F.sum(F.col("is_probable_duplicate").cast("int")).alias("probable_duplicates_flagged"),
+        F.sum(F.col("is_near_duplicate").cast("int")).alias("near_duplicates_flagged"),
         F.sum(F.col("is_duration_outlier").cast("int")).alias("duration_outliers_flagged"),
+        F.sum((F.col("is_duration_outlier") & F.col("end_station_id").isNull()).cast("int"))
+         .alias("duration_outliers_without_end_station"),
         F.sum((~F.col("in_study_period")).cast("int")).alias("rows_outside_study_period"),
+        F.sum((F.col("trip_date") < F.lit(config.STUDY_START)).cast("int")).alias("rows_started_before_study_period"),
+        F.sum((F.col("trip_date") > F.lit(config.STUDY_END)).cast("int")).alias("rows_started_after_study_period"),
+        F.sum((F.col("in_study_period") & ~F.col("ended_in_study_period")).cast("int"))
+         .alias("rows_started_in_period_ended_after"),
+        F.sum((~F.col("in_study_period") & ~F.col("ended_in_study_period")).cast("int"))
+         .alias("rows_outside_study_scope"),
+        F.sum(F.col("start_station_id_restored").cast("int")).alias("start_station_ids_restored"),
+        F.sum(F.col("end_station_id_restored").cast("int")).alias("end_station_ids_restored"),
         F.sum(F.col("start_station_id").isNull().cast("int")).alias("rows_without_start_station"),
         F.sum(F.col("end_station_id").isNull().cast("int")).alias("rows_without_end_station"),
     ).collect()[0].asDict()
     codes = (t.select(F.col("start_station_id").alias("c")).union(t.select(F.col("end_station_id").alias("c")))
              .dropna().distinct())
     numeric_codes = codes.filter(F.col("c").rlike("^[0-9]+$")).count()
-    typed.unpersist()
+    cached.unpersist()
     log(f"silver.trips: {raw_rows:,} raw -> {clean_rows:,} clean")
     return {
         "table": tbl(SILVER, "trips"), "bronze_date_loaded": load_date, "raw_rows": raw_rows,
         **dup, **{k: int(v or 0) for k, v in flags.items()},
+        "near_duplicate_seconds": config.NEAR_DUPLICATE_SECONDS,
         "keys_changed_by_normalization": changed, "example_raw_keys_changed": examples,
+        "station_names_with_several_codes": ambiguous_names,
         "distinct_station_codes": codes.count(), "numeric_only_station_codes": numeric_codes,
         "cast_failures": failures, "clean_rows": clean_rows,
     }
@@ -349,8 +395,10 @@ def clean_weather(spark: SparkSession, s3) -> dict:
 
 # ------------------------------------------------------------------------------ report
 def write_report(report: dict) -> None:
+    # probable / near duplicates are trip-level checks; "-" marks the datasets they do not apply to
     summary = [[name, r["table"], r["raw_rows"], r["null_key_rows_dropped"], r["exact_duplicate_rows"],
-                r["duplicate_key_rows_removed"], r.get("probable_duplicates_flagged", 0), r["clean_rows"]]
+                r["duplicate_key_rows_removed"], r.get("probable_duplicates_flagged", "-"),
+                r.get("near_duplicates_flagged", "-"), r["clean_rows"]]
                for name, r in report.items()]
     trips, st, rg, wx = (report[k] for k in ("bluebikes_trips", "gbfs_station_information",
                                              "gbfs_system_regions", "noaa_daily_weather"))
@@ -359,21 +407,40 @@ def write_report(report: dict) -> None:
         run_header("Step 4 - Cleaning report (bronze -> silver)")
         + "\n## Row counts and duplicates\n\n"
         + md_table(["dataset", "silver table", "raw rows", "NULL-key rows dropped", "exact duplicate rows",
-                    "duplicate-key rows removed", "probable duplicates flagged", "clean rows"], summary)
+                    "duplicate-key rows removed", "probable duplicates flagged", "near duplicates flagged",
+                    "clean rows"], summary)
         + f"\n\nDuplicate keys: trips `ride_id`; stations `station_short_name`; regions `region_id`; "
-          f"weather (`weather_station_id`, `weather_date`). Logical trip duplicates (identical start/end "
-          f"timestamps to the millisecond, stations, bike type and rider type under a different `ride_id`) are "
-          f"*flagged* in `is_probable_duplicate` rather than removed.\n"
+          f"weather (`weather_station_id`, `weather_date`). Three levels of trip duplicates:\n\n"
+          f"* **Same key** (`ride_id` repeated): removed, keeping the first row.\n"
+          f"* **Probable duplicates** (`is_probable_duplicate`): identical start and end timestamps to the "
+          f"millisecond, stations, bike type and rider type under a different `ride_id`, i.e. the same trip "
+          f"written twice. Flagged and excluded from the demand counts in Step 5.\n"
+          f"* **Near duplicates** (`is_near_duplicate`): the previous trip on the same route, bike type and rider "
+          f"type started *and* ended within {trips['near_duplicate_seconds']} s. These look like people riding "
+          f"together (two bikes undocked and docked side by side), so they are flagged but kept as demand.\n"
         + "\n## Other flags on silver.trips (kept, not removed)\n\n"
         + md_table(["flag", "rows"], [
             ["is_duration_outlier (trip > 24 h or negative)", trips["duration_outliers_flagged"]],
-            ["in_study_period = false (started before 2026-07-01)", trips["rows_outside_study_period"]],
+            ["... of which have no end station (lost, stolen or force-ended bikes)",
+             trips["duration_outliers_without_end_station"]],
+            [f"started before {config.STUDY_START} (in the July file because they ended in July)",
+             trips["rows_started_before_study_period"]],
+            [f"started after {config.STUDY_END}", trips["rows_started_after_study_period"]],
+            [f"started in the study period, ended after {config.STUDY_END}", trips["rows_started_in_period_ended_after"]],
+            ["neither started nor ended in the study period (left out of gold in Step 5)",
+             trips["rows_outside_study_scope"]],
+            ["start_station_id restored from the start station name", trips["start_station_ids_restored"]],
+            ["end_station_id restored from the end station name", trips["end_station_ids_restored"]],
             ["start_station_id is NULL (trip started away from a dock)", trips["rows_without_start_station"]],
             ["end_station_id is NULL (trip ended away from a dock)", trips["rows_without_end_station"]],
         ])
+        + f"\n\nStation codes are restored only from names that the trip files use with exactly one code; "
+          f"{trips['station_names_with_several_codes']} station name(s) appear with more than one code and are never "
+          f"used for restoring.\n"
         + "\n\n## Join-key normalization\n\n"
-        + "`normalize_key()` = strip diacritical marks (translate), remove all whitespace, upper-case, "
-          "empty -> NULL. Keys are always read as strings, so no leading zeros can be lost "
+        + "`normalize_key()` = strip diacritical marks (every accented Latin letter U+00C0-U+024F mapped to its "
+          "base letter using Unicode's decompositions, and combining marks removed), remove all whitespace, "
+          "upper-case, empty -> NULL. Keys are always read as strings, so no leading zeros can be lost "
           "(e.g. NOAA station `USW00014739`).\n\n"
         + md_table(["dataset", "key column", "rows changed by normalization"],
                    [[n, c, v] for n, r in report.items() for c, v in r.get("keys_changed_by_normalization", {}).items()])

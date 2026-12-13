@@ -1,42 +1,54 @@
 {
-  "generated_at": "2026-12-12T19:39:44+00:00",
-  "bootstrap_started_at": "2026-12-12T19:39:26+00:00",
+  "generated_at": "2026-12-12T23:33:24+00:00",
+  "bootstrap_started_at": "2026-12-12T23:33:13+00:00",
   "downloads": [
     {
       "file": "202607-bluebikes-tripdata.zip",
       "url": "https://s3.amazonaws.com/hubway-data/202607-bluebikes-tripdata.zip",
       "status": "cached",
-      "bytes": 21350439
+      "bytes": 21350439,
+      "sha256": "77a447f9b8cbe364175d9157b3a583085d7497537f8aa4a626373dc705cd3f18",
+      "matches_reference": true
     },
     {
       "file": "202608-bluebikes-tripdata.zip",
       "url": "https://s3.amazonaws.com/hubway-data/202608-bluebikes-tripdata.zip",
       "status": "cached",
-      "bytes": 22461227
+      "bytes": 22461227,
+      "sha256": "bbefb7b2d77bcd9ccaad50d1228a7226ab434c19006357a415a86f5b2dc18c23",
+      "matches_reference": true
     },
     {
       "file": "202609-bluebikes-tripdata.csv",
       "url": "https://s3.amazonaws.com/hubway-data/202609-bluebikes-tripdata.csv",
       "status": "cached",
-      "bytes": 132839377
+      "bytes": 132839377,
+      "sha256": "291694b1c66e62eeafa6f458a7188e5f3b5aaa8f035b68e9d8702fde6fc71ce3",
+      "matches_reference": true
     },
     {
       "file": "gbfs_station_information.json",
       "url": "https://gbfs.lyft.com/gbfs/1.1/bos/en/station_information.json",
       "status": "cached",
-      "bytes": 345115
+      "bytes": 345115,
+      "sha256": "c49675d840fea973fa93e59a1e9421783807a0ad6aabf6a5b8caf334cae4acb1",
+      "matches_reference": true
     },
     {
       "file": "gbfs_system_regions.json",
       "url": "https://gbfs.lyft.com/gbfs/1.1/bos/en/system_regions.json",
       "status": "cached",
-      "bytes": 768
+      "bytes": 768,
+      "sha256": "cc1ee42921f15aa9554074a33e8aa952b9d78770a7b7eb18fab41febd2346ba8",
+      "matches_reference": true
     },
     {
       "file": "noaa_daily_summaries_USW00014739_2026-07-01_2026-09-30.json",
       "url": "https://www.ncei.noaa.gov/access/services/data/v1?dataset=daily-summaries&stations=USW00014739&startDate=2026-07-01&endDate=2026-09-30&format=json&units=standard&includeStationName=true&includeStationLocation=1",
       "status": "cached",
-      "bytes": 26879
+      "bytes": 26879,
+      "sha256": "4805c19c172bfb2cb2f10966da0ece9ce636363ecf722307744ba119a2540c40",
+      "matches_reference": true
     }
   ],
   "datasets": {
@@ -49,17 +61,88 @@
         {
           "file": "202607-bluebikes-tripdata.zip",
           "csv_member": "202607-bluebikes-tripdata.csv",
-          "rows_loaded": 530297
+          "rows_loaded": 530297,
+          "filed": "by end month: every trip ended in 2026-07",
+          "rows_by_start_and_end_month": [
+            {
+              "start_month": "2026-06",
+              "end_month": "2026-07",
+              "rows": 87
+            },
+            {
+              "start_month": "2026-07",
+              "end_month": "2026-07",
+              "rows": 530210
+            }
+          ]
         },
         {
           "file": "202608-bluebikes-tripdata.zip",
           "csv_member": "202608-bluebikes-tripdata.csv",
-          "rows_loaded": 582663
+          "rows_loaded": 582663,
+          "filed": "by end month: every trip ended in 2026-08",
+          "rows_by_start_and_end_month": [
+            {
+              "start_month": "2026-07",
+              "end_month": "2026-08",
+              "rows": 162
+            },
+            {
+              "start_month": "2026-08",
+              "end_month": "2026-08",
+              "rows": 582501
+            }
+          ]
         },
         {
           "file": "202609-bluebikes-tripdata.csv",
           "csv_member": "202609-bluebikes-tripdata.csv",
-          "rows_loaded": 555205
+          "rows_loaded": 555205,
+          "filed": "by end month: every trip ended in 2026-09",
+          "rows_by_start_and_end_month": [
+            {
+              "start_month": "2026-08",
+              "end_month": "2026-09",
+              "rows": 84
+            },
+            {
+              "start_month": "2026-09",
+              "end_month": "2026-09",
+              "rows": 555121
+            }
+          ]
+        }
+      ],
+      "rows_by_start_and_end_month": [
+        {
+          "start_month": "2026-06",
+          "end_month": "2026-07",
+          "rows": 87
+        },
+        {
+          "start_month": "2026-07",
+          "end_month": "2026-07",
+          "rows": 530210
+        },
+        {
+          "start_month": "2026-07",
+          "end_month": "2026-08",
+          "rows": 162
+        },
+        {
+          "start_month": "2026-08",
+          "end_month": "2026-08",
+          "rows": 582501
+        },
+        {
+          "start_month": "2026-08",
+          "end_month": "2026-09",
+          "rows": 84
+        },
+        {
+          "start_month": "2026-09",
+          "end_month": "2026-09",
+          "rows": 555121
         }
       ]
     },

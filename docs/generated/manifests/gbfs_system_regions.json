@@ -4,8 +4,8 @@
   "source_object": "database gbfs, collection system_regions",
   "extract_query": "db.system_regions.find({}).sort({_id: 1})  [database gbfs]",
   "transformation_applied": "none (values exported exactly as stored in the source system)",
-  "extract_started_at_utc": "2026-12-12T19:40:15+00:00",
-  "extract_finished_at_utc": "2026-12-12T19:40:15+00:00",
+  "extract_started_at_utc": "2026-12-12T23:33:49+00:00",
+  "extract_finished_at_utc": "2026-12-12T23:33:49+00:00",
   "date_loaded": "2026-12-12",
   "s3_prefix": "s3://ds4300-bluebikes/raw/gbfs_system_regions/2026-12-12/",
   "files": [
@@ -14,7 +14,7 @@
       "s3_key": "raw/gbfs_system_regions/2026-12-12/system_regions.jsonl",
       "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
       "bytes": 1436,
-      "md5": "530bb2b2c3e3a4f57c57b5a2a9c45662",
+      "md5": "72645ef65358b02086643873447abce5",
       "rows": 17
     }
   ],

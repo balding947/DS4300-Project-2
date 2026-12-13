@@ -8,8 +8,10 @@
 name: ds4300-bluebikes-elt
 
 services:
+  # Image tags are exact versions (postgres 16.16, mongo 7.0.50, floci 2.6.0) so every run uses the images
+  # the documented results come from.
   postgres:
-    image: postgres:16
+    image: postgres:16.16
     container_name: bluebikes-postgres
     attach: false          # keep database logs out of `up` output (see: docker compose logs postgres)
     environment:
@@ -27,7 +29,7 @@ services:
       retries: 30
 
   mongo:
-    image: mongo:7
+    image: mongo:7.0.50
     container_name: bluebikes-mongo
     attach: false          # keep database logs out of `up` output (see: docker compose logs mongo)
     command: ["mongod", "--quiet"]   # keep connection chatter out of the `docker compose up` log

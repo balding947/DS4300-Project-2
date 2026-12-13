@@ -4,44 +4,67 @@ _Source: Results: Athena on Floci (local AWS emulator) · Glue database bluebike
 
 ## BQ1 - How much does wet or extreme weather reduce demand, and which municipalities lose the most rides per dock?
 
-* **Rain.** On heavy-rain days (>= 0.25 in) the system averaged 12,585 trips per weekday versus
-  20,190 on dry weekdays (**−37.7%**), and
-  6,991 versus 18,102 on weekends/holidays
-  (**−61.4%**). Light rain barely changed weekday demand (−4.8%) but
-  clearly reduced weekend demand (−23.3%). Casual riders drop more than members on heavy-rain weekdays
-  (−45.0% vs −34.5%).
-* **Heat.** On dry days with a high of 90 F or more the system averaged 16,446 trips/day versus
-  about 19,887 on 65-89 F dry days (−17.3%); on weekdays
-  only, 17,209 versus about 20,504 (−16.1%), so the weekday/weekend mix does
-  not explain the gap.
-* **Municipalities.** Every municipality loses demand on wet days (>= 0.01 in). Per dock,
-  the most weather-sensitive are Revere (−44.4%), Watertown (−36.0%), Arlington (−34.8%); the least are Cambridge (−22.9%), Brookline (−24.4%), Newton (−25.8%). In absolute terms
+Every weather day is compared with its *expected* demand: the average dry day (for heat: dry 65-89 F day) of the
+same month and day type. Riding grows from July to September as students return, most wet days fall in September
+and every hot day in July or August, so a plain average per weather category would partly measure the month.
+
+* **Rain.** On heavy-rain days (>= 0.25 in) the system averaged 12,585 trips per weekday against
+  20,161 expected from dry weekdays of the same months (**−37.6%**), and
+  6,991 against 20,081 on weekends/holidays (**−65.2%**).
+  Light rain cost less: −8.5% on weekdays and −25.9% on
+  weekends. Casual riders drop more than members on heavy-rain weekdays
+  (−44.4% vs −34.6%). Against all dry days instead of same-month ones
+  the light-rain weekday effect would look smaller (−4.8%).
+* **Heat.** Dry days with a high of 90 F or more averaged 16,446 trips against
+  19,016 expected (**−13.5%**, 8 days). The
+  effect is uneven: the two worst days (Jul 3, 100 °F, a holiday; Jul 2, 101 °F) fell −38.4% and
+  −29.9%, while the other 6 hot days averaged −6.9%. Heat costs
+  demand, but with 8 hot days, a holiday among them, the size of the effect is uncertain.
+* **Municipalities.** Every municipality loses demand on wet days (>= 0.01 in) compared with
+  dry days of the same month and day type. Per dock, the most weather-sensitive are Revere (−44.6%), Arlington (−36.7%), Watertown (−35.4%); the least are
+  Cambridge (−26.3%), Chelsea (−28.9%), Somerville (−29.1%). In absolute terms
   Boston and Cambridge lose the most departures (about
-  3,061 and 1,265 per wet day) because they
+  3,353 and 1,518 per wet day) because they
   hold most of the docks.
+
+The departures-per-dock columns are plain averages over the quarter; "wet vs dry" compares each wet day with the
+municipality's dry days of the same month and day type.
 
 | Municipality | Docks | Dry dep./dock | Light-rain dep./dock | Heavy-rain dep./dock | Wet vs dry | Departures lost per wet day |
 |---|---|---|---|---|---|---|
-| Revere | 99 | 0.515 | 0.357 | 0.21 | −44.4% | 23 |
-| Watertown | 136 | 0.731 | 0.588 | 0.337 | −36.0% | 36 |
-| Arlington | 123 | 0.901 | 0.741 | 0.422 | −34.8% | 39 |
-| Everett | 191 | 0.537 | 0.463 | 0.243 | −33.4% | 34 |
-| Unassigned (no region_id) | 476 | 0.46 | 0.39 | 0.217 | −33.3% | 73 |
-| Chelsea | 61 | 0.441 | 0.367 | 0.246 | −29.9% | 8 |
-| Boston | 5972 | 1.795 | 1.589 | 0.951 | −28.6% | 3,061 |
-| Somerville | 712 | 1.599 | 1.391 | 0.919 | −27.2% | 309 |
-| Newton | 208 | 0.306 | 0.295 | 0.153 | −25.8% | 16 |
-| Brookline | 329 | 1.595 | 1.513 | 0.872 | −24.4% | 128 |
-| Cambridge | 1972 | 2.8 | 2.622 | 1.657 | −22.9% | 1,265 |
+| Revere | 99 | 0.603 | 0.403 | 0.246 | −44.6% | 23 |
+| Arlington | 123 | 0.901 | 0.741 | 0.422 | −36.7% | 42 |
+| Unassigned (no region_id) | 476 | 0.469 | 0.395 | 0.22 | −36.2% | 83 |
+| Watertown | 136 | 0.731 | 0.588 | 0.337 | −35.4% | 35 |
+| Everett | 191 | 0.537 | 0.463 | 0.243 | −34.1% | 35 |
+| Newton | 208 | 0.32 | 0.304 | 0.16 | −33.1% | 23 |
+| Boston | 5946 | 1.81 | 1.602 | 0.958 | −30.4% | 3,353 |
+| Brookline | 329 | 1.843 | 1.602 | 1.017 | −29.5% | 166 |
+| Somerville | 712 | 1.623 | 1.401 | 0.931 | −29.1% | 341 |
+| Chelsea | 61 | 0.441 | 0.367 | 0.246 | −28.9% | 8 |
+| Cambridge | 1972 | 2.843 | 2.645 | 1.68 | −26.3% | 1,518 |
 
-Dry days only, by daily high:
+Dry days only, by daily high (expected = average dry 65-89 F day of the same month and day type):
 
-| Daily high | Dry days | Trips/day | Weekday trips/day | Casual share |
-|---|---|---|---|---|
-| Cool (<65F) | 3 | 21,901 | 21,340 | 32.4% |
-| Pleasant (65-79F) | 25 | 19,946 | 20,790 | 35.8% |
-| Warm (80-89F) | 31 | 19,840 | 20,333 | 33.3% |
-| Hot (90F+) | 8 | 16,446 | 17,209 | 34.6% |
+| Daily high | Dry days | Months | Trips/day | Expected | vs. expected | Single days | Casual share |
+|---|---|---|---|---|---|---|---|
+| Cool (<65F) | 3 | 2026-09 | 21,901 | 21,337 | +2.6% | −4.1% to +15.0% | 32.4% |
+| Pleasant (65-79F) | 25 | 2026-07 to 2026-09 | 19,946 | 19,805 | +0.7% | −26.1% to +17.3% | 35.8% |
+| Warm (80-89F) | 31 | 2026-07 to 2026-09 | 19,840 | 19,954 | −0.6% | −7.8% to +13.8% | 33.3% |
+| Hot (90F+) | 8 | 2026-07 to 2026-08 | 16,446 | 19,016 | −13.5% | −38.4% to +0.3% | 34.6% |
+
+Every dry day of 90 F or more:
+
+| Date | Day | Day type | High (F) | Trips | Expected | vs. expected |
+|---|---|---|---|---|---|---|
+| 2026-07-01 | Wednesday | Weekday | 92 | 16,904 | 19,419 | −13.0% |
+| 2026-07-02 | Thursday | Weekday | 101 | 13,615 | 19,419 | −29.9% |
+| 2026-07-03 | Friday | Weekend/Holiday | 100 | 10,881 | 17,656 | −38.4% |
+| 2026-07-09 | Thursday | Weekday | 93 | 18,404 | 19,419 | −5.2% |
+| 2026-07-14 | Tuesday | Weekday | 90 | 18,940 | 19,419 | −2.5% |
+| 2026-08-07 | Friday | Weekday | 94 | 18,180 | 20,360 | −10.7% |
+| 2026-08-08 | Saturday | Weekend/Holiday | 92 | 18,269 | 18,216 | +0.3% |
+| 2026-08-09 | Sunday | Weekend/Holiday | 90 | 16,374 | 18,216 | −10.1% |
 
 ## BQ2 - On good riding days, which stations are under the most pressure?
 
@@ -61,13 +84,13 @@ Dry days only, by daily high:
 | 5 | Beacon St at Massachusetts Ave | Boston | 19 | 19.06 | 14.76 |
 | 6 | Charles Circle - Charles St at Cambridge St | Boston | 19 | 18.75 | 12.22 |
 | 7 | Ames St at Main St | Cambridge | 19 | 17.54 | 14.63 |
-| 8 | Commonwealth Ave at Agganis Way | Boston | 15 | 17.49 | 15.13 |
+| 8 | Commonwealth Ave at Agganis Way | Boston | 15 | 17.49 | 15.14 |
 | 9 | MIT at Mass Ave / Amherst St | Cambridge | 31 | 17.26 | 14.44 |
 | 10 | Forsyth St at Huntington Ave | Boston | 15 | 16.93 | 15.29 |
 | 11 | Boylston St at Fairfield St | Boston | 19 | 16.03 | 12.25 |
 | 12 | Landmark Center - Brookline Ave at Park Dr | Boston | 15 | 15.82 | 12.38 |
 | 13 | Longwood Ave at Binney St | Boston | 15 | 14.72 | 11.93 |
-| 14 | Boylston St at Jersey St | Boston | 15 | 14.19 | 11.26 |
+| 14 | Boylston St at Jersey St | Boston | 15 | 14.2 | 11.26 |
 | 15 | Harvard Square at Brattle St / Eliot St | Cambridge | 15 | 13.94 | 10.46 |
 
 | Rank | Station | Municipality | Docks | Net flow/day | Net flow/dock | Action |
@@ -80,10 +103,10 @@ Dry days only, by daily high:
 | 6 | Museum of Science | Cambridge | 19 | -8.2 | -0.43 | Empties: deliver bikes |
 | 7 | Newmarket Square T Stop - Massachusetts Ave at Newmarket Square | Boston | 15 | 6.5 | 0.43 | Fills: remove bikes |
 | 8 | Mass Ave at Albany St | Cambridge | 18 | -7.8 | -0.43 | Empties: deliver bikes |
-| 9 | Tremont St at Hamilton Pl | Boston | 19 | -8.0 | -0.42 | Empties: deliver bikes |
+| 9 | Tremont St at Hamilton Pl | Boston | 19 | -7.9 | -0.42 | Empties: deliver bikes |
 | 10 | MIT at Mass Ave / Amherst St | Cambridge | 31 | -12.1 | -0.39 | Empties: deliver bikes |
 | 11 | One Memorial Drive | Cambridge | 19 | -7.2 | -0.38 | Empties: deliver bikes |
-| 12 | 75 Binney St | Cambridge | 18 | -6.8 | -0.38 | Empties: deliver bikes |
-| 13 | Tremont St at Court St | Boston | 19 | -7.1 | -0.38 | Empties: deliver bikes |
+| 12 | Tremont St at Court St | Boston | 19 | -7.1 | -0.38 | Empties: deliver bikes |
+| 13 | 75 Binney St | Cambridge | 18 | -6.7 | -0.37 | Empties: deliver bikes |
 | 14 | Craigie St at Summer St | Somerville | 19 | -7.0 | -0.37 | Empties: deliver bikes |
 | 15 | Bunker Hill Community College | Boston | 23 | -8.3 | -0.36 | Empties: deliver bikes |

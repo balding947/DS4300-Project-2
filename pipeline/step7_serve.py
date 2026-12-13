@@ -21,11 +21,13 @@ from pipeline.common import aws_client, log, md_table, run_header, write_json, w
 
 QUERIES = [
     {"name": "bq1_ridership_by_precip", "bq": "BQ1",
-     "title": "Average daily trips by precipitation category vs. dry days of the same day type"},
+     "title": "Average daily trips by precipitation category vs. dry days of the same month and day type"},
     {"name": "bq1_ridership_by_temperature", "bq": "BQ1",
-     "title": "Dry days only: average daily trips by temperature band"},
+     "title": "Dry days only: average daily trips by temperature band vs. 65-89 F days of the same month and day type"},
+    {"name": "bq1_hot_days_vs_expected", "bq": "BQ1",
+     "title": "Each dry 90 F+ day vs. the average dry 65-89 F day of the same month and day type"},
     {"name": "bq1_region_weather_sensitivity", "bq": "BQ1",
-     "title": "Departures per dock on dry vs. wet days, by municipality (GBFS region)"},
+     "title": "Departures per dock on wet vs. dry days of the same month and day type, by municipality (GBFS region)"},
     {"name": "bq2_station_turnover_good_days", "bq": "BQ2",
      "title": "Top 15 stations by dock turnover on good riding days"},
     {"name": "bq2_rebalancing_hotspots_good_days", "bq": "BQ2",
@@ -35,10 +37,11 @@ CURATED_TABLES = {"trips_enriched", "station_day_weather", "daily_weather_riders
 
 
 def query_sql(name: str) -> str:
-    """Saved-query SQL: the file with the gold database filled in and full-line comments removed."""
+    """Saved-query SQL: the file with its parameters filled in and full-line comments removed."""
     text = (config.SQL_DIR / f"{name}.sql").read_text(encoding="utf-8")
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("--")]
-    return "\n".join(lines).replace("{gold}", config.GOLD_DB).strip().rstrip(";")
+    sql = "\n".join(lines).strip().rstrip(";")
+    return sql.replace("{gold}", config.GOLD_DB).replace("{min_good_days}", str(config.MIN_GOOD_DAYS_TO_RANK))
 
 
 def save_csv(path, headers, rows) -> None:

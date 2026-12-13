@@ -61,11 +61,18 @@ HEAVY_RAIN_MIN_IN = 0.25      # precipitation >= 0.25" -> "Heavy rain"
 GOOD_DAY_TMAX_MIN_F = 65      # good riding day = dry AND 65 <= daily high <= 89 F
 GOOD_DAY_TMAX_MAX_F = 89
 OUTLIER_TRIP_SECONDS = 24 * 3600  # trips longer than a day are flagged (lost/unreturned bikes)
+NEAR_DUPLICATE_SECONDS = 2    # same stations, bike and rider type, start AND end this close -> flagged
+MIN_GOOD_DAYS_TO_RANK = 10    # BQ2 ranks only stations in service on at least this many good riding days
 
 # --------------------------------------------------------------------------------------
 # Public sources (downloaded once into data/downloads and cached)
 # --------------------------------------------------------------------------------------
 TRIP_BASE_URL = "https://s3.amazonaws.com/hubway-data/"
+# Each Q3 file holds the trips that ENDED in its month: the July file includes 87 trips that started on
+# 2026-06-30, and no trip in the September file ends after 2026-09-30 (Step 2 records each file's start
+# and end months). The October file does not hold the trips that started on 2026-09-30 and ended in
+# October: Bluebikes cut it by START month (checked once, see docs/02_source_systems.md), so those trips
+# are in no file and are not loaded. Trips that started before the study period stay in silver, flagged.
 TRIP_FILES = [
     "202607-bluebikes-tripdata.zip",
     "202608-bluebikes-tripdata.zip",
@@ -89,6 +96,18 @@ NOAA_URL = (
     f"&stations={NOAA_STATION}&startDate={STUDY_START}&endDate={STUDY_END}"
     "&format=json&units=standard&includeStationName=true&includeStationLocation=1"
 )
+
+# SHA-256 of the exact files the documented results come from. Step 2 checks every source file
+# against them and warns if one differs (for example because Bluebikes re-published a month), since
+# every count in docs/generated/ would then change too.
+SOURCE_SHA256 = {
+    "202607-bluebikes-tripdata.zip": "77a447f9b8cbe364175d9157b3a583085d7497537f8aa4a626373dc705cd3f18",
+    "202608-bluebikes-tripdata.zip": "bbefb7b2d77bcd9ccaad50d1228a7226ab434c19006357a415a86f5b2dc18c23",
+    "202609-bluebikes-tripdata.csv": "291694b1c66e62eeafa6f458a7188e5f3b5aaa8f035b68e9d8702fde6fc71ce3",
+    GBFS_STATION_INFO_FILE: "c49675d840fea973fa93e59a1e9421783807a0ad6aabf6a5b8caf334cae4acb1",
+    GBFS_REGIONS_FILE: "cc1ee42921f15aa9554074a33e8aa952b9d78770a7b7eb18fab41febd2346ba8",
+    NOAA_FILE: "4805c19c172bfb2cb2f10966da0ece9ce636363ecf722307744ba119a2540c40",
+}
 
 # --------------------------------------------------------------------------------------
 # Bronze datasets: where each one lives in the source systems and its file name in S3

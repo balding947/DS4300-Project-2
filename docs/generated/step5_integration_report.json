@@ -1,4 +1,11 @@
 {
+  "scope": {
+    "silver_trips": 1668165,
+    "in_scope": 1668165,
+    "started_before_period": 87,
+    "started_in_period_ended_after": 0,
+    "out_of_scope": 0
+  },
   "joins": {
     "total_trips": 1668165,
     "gbfs_stations": 596,
@@ -9,6 +16,7 @@
         "electric_bike": 1012
       },
       "trip_rows_null_station_id_missing_coordinates": 0,
+      "trip_rows_station_id_restored": 0,
       "trip_rows_code_not_in_gbfs": 82750,
       "distinct_codes_not_in_gbfs": 37,
       "top_codes_not_in_gbfs": [
@@ -258,14 +266,15 @@
       ]
     },
     "trips_to_gbfs_end": {
-      "trip_rows_matched": 1582030,
-      "trip_rows_null_station_id": 3516,
+      "trip_rows_matched": 1582251,
+      "trip_rows_null_station_id": 3279,
       "trip_rows_null_station_id_by_bike_type": {
         "classic_bike": 1174,
-        "electric_bike": 2342
+        "electric_bike": 2105
       },
       "trip_rows_null_station_id_missing_coordinates": 1145,
-      "trip_rows_code_not_in_gbfs": 82619,
+      "trip_rows_station_id_restored": 237,
+      "trip_rows_code_not_in_gbfs": 82635,
       "distinct_codes_not_in_gbfs": 37,
       "top_codes_not_in_gbfs": [
         {
@@ -281,12 +290,12 @@
         {
           "station_code": "D32081",
           "name_in_trip_file": "Boylston T Stop",
-          "trips": 6690
+          "trips": 6691
         },
         {
           "station_code": "D32047",
           "name_in_trip_file": "Clarendon St at Newbury St",
-          "trips": 5800
+          "trips": 5805
         },
         {
           "station_code": "D32055",
@@ -301,12 +310,12 @@
         {
           "station_code": "C32010",
           "name_in_trip_file": "Congress St at Sleeper St",
-          "trips": 4136
+          "trips": 4137
         },
         {
           "station_code": "C32002",
           "name_in_trip_file": "Boston Medical Center - E Concord St at Harrison Ave",
-          "trips": 4027
+          "trips": 4034
         },
         {
           "station_code": "D32058",
@@ -411,7 +420,7 @@
         {
           "station_code": "C32065",
           "name_in_trip_file": "Adams St at Mallet St.",
-          "trips": 372
+          "trips": 374
         },
         {
           "station_code": "C32042",
@@ -545,6 +554,14 @@
         "Hickey Park",
         "Hormel Stadium"
       ],
+      "stations_null_region_id_by_code_letter": {
+        "T": 18,
+        "F": 15,
+        "G": 6,
+        "V": 1,
+        "Z": 1,
+        "C": 1
+      },
       "stations_region_id_not_in_regions": 0,
       "regions_with_no_stations": [
         "Unassigned",
@@ -559,13 +576,237 @@
   },
   "gold_row_counts": {
     "trips_enriched": 1668165,
-    "station_day_weather": 53820,
+    "station_day_weather": 52886,
     "daily_weather_ridership": 92
   },
-  "docks_in_service": 10279,
+  "service_windows": {
+    "stations": 585,
+    "full_period_stations": 553,
+    "partial_period_stations": 32,
+    "opened_or_closed_more_than_a_week_inside_the_period": 19,
+    "station_days": 52886,
+    "station_days_if_zero_filled": 53820,
+    "partial_list": [
+      {
+        "station_id": "Z33000",
+        "station_name": "Greenfield Rd at Cummins Hwy",
+        "region_name": "Boston",
+        "capacity": 11,
+        "first_active_date": "2026-09-29",
+        "last_active_date": "2026-09-29",
+        "days_in_service": 1,
+        "departures": 1,
+        "arrivals": 1
+      },
+      {
+        "station_id": "C32130",
+        "station_name": "Shattuck / Franklin Park Tennis Courts",
+        "region_name": "Boston",
+        "capacity": 19,
+        "first_active_date": "2026-09-24",
+        "last_active_date": "2026-09-29",
+        "days_in_service": 6,
+        "departures": 3,
+        "arrivals": 5
+      },
+      {
+        "station_id": "D33208",
+        "station_name": "DeSalvo Park",
+        "region_name": "Revere",
+        "capacity": 11,
+        "first_active_date": "2026-09-15",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 16,
+        "departures": 12,
+        "arrivals": 24
+      },
+      {
+        "station_id": "M32101",
+        "station_name": "Hastings Square",
+        "region_name": "Cambridge",
+        "capacity": 19,
+        "first_active_date": "2026-09-08",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 23,
+        "departures": 738,
+        "arrivals": 737
+      },
+      {
+        "station_id": "M32100",
+        "station_name": "Rindge Field",
+        "region_name": "Cambridge",
+        "capacity": 15,
+        "first_active_date": "2026-09-03",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 28,
+        "departures": 154,
+        "arrivals": 167
+      },
+      {
+        "station_id": "E32014",
+        "station_name": "Ross Playground",
+        "region_name": "Boston",
+        "capacity": 19,
+        "first_active_date": "2026-08-27",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 35,
+        "departures": 62,
+        "arrivals": 56
+      },
+      {
+        "station_id": "K13452",
+        "station_name": "Upper Falls Greenway Pettee Square",
+        "region_name": "Newton",
+        "capacity": 15,
+        "first_active_date": "2026-08-26",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 36,
+        "departures": 96,
+        "arrivals": 110
+      },
+      {
+        "station_id": "C45102",
+        "station_name": "Myrtle St at Fellsway (Rt. 28)",
+        "region_name": "Unassigned (no region_id)",
+        "capacity": 15,
+        "first_active_date": "2026-08-19",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 43,
+        "departures": 92,
+        "arrivals": 98
+      },
+      {
+        "station_id": "A23097",
+        "station_name": "Webster Ave at Norfolk St",
+        "region_name": "Somerville",
+        "capacity": 19,
+        "first_active_date": "2026-08-18",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 44,
+        "departures": 884,
+        "arrivals": 884
+      },
+      {
+        "station_id": "K32511",
+        "station_name": "Washington St at Pond Ave",
+        "region_name": "Brookline",
+        "capacity": 19,
+        "first_active_date": "2026-08-13",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 49,
+        "departures": 1276,
+        "arrivals": 1271
+      },
+      {
+        "station_id": "K22004",
+        "station_name": "Babcock St at Dwight St",
+        "region_name": "Brookline",
+        "capacity": 15,
+        "first_active_date": "2026-08-12",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 50,
+        "departures": 905,
+        "arrivals": 908
+      },
+      {
+        "station_id": "C82345",
+        "station_name": "99 Harvard St",
+        "region_name": "Brookline",
+        "capacity": 19,
+        "first_active_date": "2026-08-11",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 51,
+        "departures": 1093,
+        "arrivals": 1091
+      },
+      {
+        "station_id": "K36346",
+        "station_name": "Pleasant St at Beacon St",
+        "region_name": "Brookline",
+        "capacity": 15,
+        "first_active_date": "2026-08-10",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 52,
+        "departures": 1915,
+        "arrivals": 2034
+      },
+      {
+        "station_id": "K32507",
+        "station_name": "Parkway Rd at Brookline Ave",
+        "region_name": "Brookline",
+        "capacity": 15,
+        "first_active_date": "2026-08-06",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 56,
+        "departures": 817,
+        "arrivals": 789
+      },
+      {
+        "station_id": "K32506",
+        "station_name": "Marion St at Park St",
+        "region_name": "Brookline",
+        "capacity": 12,
+        "first_active_date": "2026-08-05",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 57,
+        "departures": 940,
+        "arrivals": 935
+      },
+      {
+        "station_id": "R32010",
+        "station_name": "Griswald Fields",
+        "region_name": "Revere",
+        "capacity": 11,
+        "first_active_date": "2026-07-30",
+        "last_active_date": "2026-09-25",
+        "days_in_service": 58,
+        "departures": 92,
+        "arrivals": 100
+      },
+      {
+        "station_id": "E32044",
+        "station_name": "Heath St at Columbus Ave",
+        "region_name": "Boston",
+        "capacity": 18,
+        "first_active_date": "2026-07-27",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 66,
+        "departures": 1014,
+        "arrivals": 1051
+      },
+      {
+        "station_id": "M32099",
+        "station_name": "Center Plaza",
+        "region_name": "Cambridge",
+        "capacity": 27,
+        "first_active_date": "2026-07-15",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 78,
+        "departures": 1131,
+        "arrivals": 1107
+      },
+      {
+        "station_id": "C32039",
+        "station_name": "Park St at Norwell St",
+        "region_name": "Boston",
+        "capacity": 15,
+        "first_active_date": "2026-07-01",
+        "last_active_date": "2026-09-20",
+        "days_in_service": 82,
+        "departures": 155,
+        "arrivals": 159
+      }
+    ]
+  },
+  "docks_in_service": {
+    "first": 9894,
+    "last": 10113,
+    "min": 9894,
+    "max": 10253
+  },
   "table_descriptions": {
-    "trips_enriched": "One row = one Bluebikes trip (unique `ride_id`) from the Q3 2026 trip files, enriched with the GBFS attributes (municipality/region, dock capacity, current station name) of its start and end stations and the Boston Logan weather of the calendar day it started. Left joins keep every trip; the `*_matched` flags show which joins succeeded.",
-    "station_day_weather": "One row = one GBFS station (that had at least one trip in the study period) on one calendar day between 2026-07-01 and 2026-09-30 - including days with zero trips - with that day's departures, arrivals, net flow, per-dock demand metrics (using the station's GBFS capacity) and the day's weather classification. Unique key (`station_id`, `trip_date`).",
-    "daily_weather_ridership": "One row = one calendar day of the study period: system-wide trip counts (every trip that started that day, including dockless starts and stations missing from GBFS), member/casual and bike-type mix, trips per dock in service, and the day's weather. Unique key `trip_date`."
+    "trips_enriched": "One row = one Bluebikes trip (unique `ride_id`) that started or ended in the study period (2026-07-01 to 2026-09-30), enriched with the GBFS attributes (municipality/region, dock capacity, current station name) of its start and end stations and the Boston Logan weather of the calendar day it started. Left joins keep every trip; the `*_matched` flags show which joins succeeded.",
+    "station_day_weather": "One row = one GBFS station on one calendar day on which it was in service, i.e. between the first and the last day it was used (as a start or end station) in the study period - including days in that window with zero trips - with that day's departures, arrivals, net flow, per-dock demand metrics (using the station's GBFS capacity) and the day's weather classification. Unique key (`station_id`, `trip_date`).",
+    "daily_weather_ridership": "One row = one calendar day of the study period: system-wide trip counts (every trip that started that day, including dockless starts and stations missing from GBFS), member/casual and bike-type mix, the stations and docks in service that day, trips per dock, and the day's weather. Unique key `trip_date`."
   }
 }

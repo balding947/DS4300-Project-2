@@ -10,10 +10,19 @@
     ],
     "duplicate_key_rows_removed": 0,
     "probable_duplicates_flagged": 0,
+    "near_duplicates_flagged": 425,
     "duration_outliers_flagged": 1154,
+    "duration_outliers_without_end_station": 1127,
     "rows_outside_study_period": 87,
+    "rows_started_before_study_period": 87,
+    "rows_started_after_study_period": 0,
+    "rows_started_in_period_ended_after": 0,
+    "rows_outside_study_scope": 0,
+    "start_station_ids_restored": 0,
+    "end_station_ids_restored": 237,
     "rows_without_start_station": 1012,
-    "rows_without_end_station": 3516,
+    "rows_without_end_station": 3279,
+    "near_duplicate_seconds": 2,
     "keys_changed_by_normalization": {
       "ride_id": 0,
       "start_station_id": 372,
@@ -22,6 +31,7 @@
     "example_raw_keys_changed": [
       "T32007 "
     ],
+    "station_names_with_several_codes": 0,
     "distinct_station_codes": 622,
     "numeric_only_station_codes": 0,
     "cast_failures": {

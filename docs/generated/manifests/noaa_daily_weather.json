@@ -4,8 +4,8 @@
   "source_object": "database noaa, collection daily_summaries",
   "extract_query": "db.daily_summaries.find({}).sort({_id: 1})  [database noaa]",
   "transformation_applied": "none (values exported exactly as stored in the source system)",
-  "extract_started_at_utc": "2026-12-12T19:40:15+00:00",
-  "extract_finished_at_utc": "2026-12-12T19:40:15+00:00",
+  "extract_started_at_utc": "2026-12-12T23:33:49+00:00",
+  "extract_finished_at_utc": "2026-12-12T23:33:49+00:00",
   "date_loaded": "2026-12-12",
   "s3_prefix": "s3://ds4300-bluebikes/raw/noaa_daily_weather/2026-12-12/",
   "files": [
@@ -14,7 +14,7 @@
       "s3_key": "raw/noaa_daily_weather/2026-12-12/daily_summaries.jsonl",
       "format": "JSON Lines (MongoDB Extended JSON, one document per line)",
       "bytes": 33568,
-      "md5": "3f26db7722723dd250ec659594bfcf89",
+      "md5": "cc7d695c330dd3bc7839a53dbe11c803",
       "rows": 92
     }
   ],

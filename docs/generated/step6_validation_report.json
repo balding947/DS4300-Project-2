@@ -4,7 +4,7 @@
       "dataset": "bluebikes_trips",
       "stage": "1 source: PostgreSQL public.trips",
       "count": 1668165,
-      "note": ""
+      "note": "3 monthly files; each holds the trips that ended in its month"
     },
     {
       "dataset": "bluebikes_trips",
@@ -22,25 +22,25 @@
       "dataset": "bluebikes_trips",
       "stage": "3 clean: silver.trips",
       "count": 1668165,
-      "note": "0 duplicates removed (see Step 4)"
+      "note": "0 rows removed (NULL or repeated ride_id); 0 probable and 425 near duplicates flagged, not removed"
     },
     {
       "dataset": "bluebikes_trips",
       "stage": "4 curated: gold.trips_enriched",
       "count": 1668165,
-      "note": "left joins keep every trip"
+      "note": "silver minus 0 trips that neither started nor ended in the study period; left joins keep every other trip"
     },
     {
       "dataset": "bluebikes_trips",
       "stage": "4 curated: SUM(gold.daily_weather_ridership.total_trips)",
       "count": 1668078,
-      "note": "excludes 87 trips that started before 2026-07-01 (no weather day) and probable duplicates"
+      "note": "trips that started in the study period: trips_enriched minus 87 that started before 2026-07-01 (they ended in it) and 0 probable duplicates"
     },
     {
       "dataset": "bluebikes_trips",
       "stage": "4 curated: SUM(gold.station_day_weather.departures)",
       "count": 1584319,
-      "note": "only trips in the study period whose start station exists in the GBFS snapshot"
+      "note": "only study-period trips whose start station exists in the GBFS snapshot"
     },
     {
       "dataset": "gbfs_station_information",
@@ -76,7 +76,7 @@
       "dataset": "gbfs_station_information",
       "stage": "4 curated: distinct stations in gold.station_day_weather",
       "count": 585,
-      "note": "stations with at least one trip in the study period (GBFS stations with no trips are excluded)"
+      "note": "GBFS stations used by at least one study-period trip (the others had no trips)"
     },
     {
       "dataset": "gbfs_system_regions",
@@ -148,6 +148,8 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
@@ -159,6 +161,8 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
@@ -170,6 +174,8 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
@@ -181,6 +187,8 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
@@ -192,6 +200,8 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
@@ -203,6 +213,8 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
@@ -214,6 +226,8 @@
       "null_keys": 0,
       "duplicate_keys": null,
       "unique_expected": false,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": "every trip has a date (many trips per date)"
     },
@@ -225,6 +239,8 @@
       "null_keys": 0,
       "duplicate_keys": null,
       "unique_expected": false,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": "station key present on every row that joined to GBFS"
     },
@@ -236,6 +252,8 @@
       "null_keys": 0,
       "duplicate_keys": null,
       "unique_expected": false,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": "date key present on every row that joined to NOAA"
     },
@@ -243,23 +261,27 @@
       "table": "lake.bluebikes_gold.station_day_weather",
       "key": "station_id, trip_date",
       "filter": "",
-      "rows": 53820,
+      "rows": 52886,
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
     {
       "table": "lake.bluebikes_gold.station_day_weather",
-      "key": "capacity, region_name, precip_category",
+      "key": "capacity, region_name, precip_category, first_active_date",
       "filter": "",
-      "rows": 53820,
+      "rows": 52886,
       "null_keys": 0,
       "duplicate_keys": null,
       "unique_expected": false,
+      "rule": "capacity > 0",
+      "rule_violations": 0,
       "result": "PASS",
-      "note": "attributes brought in by the joins are never NULL"
+      "note": "attributes brought in by the joins are never NULL, and every station has docks (per-dock measures divide by capacity); rows breaking `capacity > 0`: 0"
     },
     {
       "table": "lake.bluebikes_gold.daily_weather_ridership",
@@ -269,22 +291,32 @@
       "null_keys": 0,
       "duplicate_keys": 0,
       "unique_expected": true,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
       "note": ""
     },
     {
       "table": "lake.bluebikes_gold.daily_weather_ridership",
-      "key": "precip_category, tmax_f",
+      "key": "precip_category, tmax_f, trip_month, docks_in_service",
       "filter": "",
       "rows": 92,
       "null_keys": 0,
       "duplicate_keys": null,
       "unique_expected": false,
+      "rule": "",
+      "rule_violations": 0,
       "result": "PASS",
-      "note": "weather attributes present for every day"
+      "note": "weather and docks in service present for every day"
     }
   ],
   "reconciliation": [
+    {
+      "check": "trips_enriched rows = silver trips that started or ended in the study period",
+      "left": 1668165,
+      "right": 1668165,
+      "result": "PASS"
+    },
     {
       "check": "SUM(daily.total_trips) = trips that started in the study period",
       "left": 1668078,
@@ -299,8 +331,8 @@
     },
     {
       "check": "SUM(station_day.arrivals) = trips ending in the study period at a GBFS station",
-      "left": 1582030,
-      "right": 1582030,
+      "left": 1582251,
+      "right": 1582251,
       "result": "PASS"
     },
     {
@@ -310,15 +342,69 @@
       "result": "PASS"
     },
     {
-      "check": "station_day rows = active stations x study days",
-      "left": 53820,
-      "right": 53820,
+      "check": "station_day rows = SUM over stations of their days in service (no gaps, no duplicates)",
+      "left": 52886,
+      "right": 52886,
+      "result": "PASS"
+    },
+    {
+      "check": "station_day rows outside their station's service window = 0",
+      "left": 0,
+      "right": 0,
+      "result": "PASS"
+    },
+    {
+      "check": "SUM(daily.docks_in_service) = SUM(station_day.capacity)",
+      "left": 930931,
+      "right": 930931,
       "result": "PASS"
     },
     {
       "check": "daily rows = days in study period",
       "left": 92,
       "right": 92,
+      "result": "PASS"
+    }
+  ],
+  "source_recomputation": [
+    {
+      "check": "trips that started at T32007 on 2026-09-27  vs  gold.station_day_weather.departures",
+      "postgresql_sql": "SELECT COUNT(*) FROM public.trips WHERE upper(regexp_replace(start_station_id, '\\s', '', 'g')) = %(code)s AND started_at::date = %(day)s",
+      "source_count": 2,
+      "probable_duplicates": 0,
+      "gold": 2,
+      "result": "PASS"
+    },
+    {
+      "check": "trips that ended at T32007 on 2026-09-27  vs  gold.station_day_weather.arrivals",
+      "postgresql_sql": "WITH pairs AS (SELECT btrim(regexp_replace(start_station_name, '\\s+', ' ', 'g')) AS nm, upper(regexp_replace(start_station_id, '\\s', '', 'g')) AS code FROM public.trips WHERE start_station_id IS NOT NULL AND start_station_name IS NOT NULL UNION SELECT btrim(regexp_replace(end_station_name, '\\s+', ' ', 'g')), upper(regexp_replace(end_station_id, '\\s', '', 'g')) FROM public.trips WHERE end_station_id IS NOT NULL AND end_station_name IS NOT NULL), uniq AS (SELECT nm, MIN(code) AS code FROM pairs GROUP BY nm HAVING COUNT(DISTINCT code) = 1) SELECT COUNT(*) FROM public.trips t LEFT JOIN uniq u ON t.end_station_id IS NULL AND u.nm = btrim(regexp_replace(t.end_station_name, '\\s+', ' ', 'g')) WHERE t.ended_at::date = %(day)s AND COALESCE(upper(regexp_replace(t.end_station_id, '\\s', '', 'g')), u.code) = %(code)s",
+      "source_count": 0,
+      "probable_duplicates": 0,
+      "gold": 0,
+      "result": "PASS"
+    },
+    {
+      "check": "trips that started anywhere on 2026-09-27  vs  gold.daily_weather_ridership.total_trips",
+      "postgresql_sql": "SELECT COUNT(*) FROM public.trips WHERE started_at::date = %(day)s",
+      "source_count": 2693,
+      "probable_duplicates": 0,
+      "gold": 2693,
+      "result": "PASS"
+    },
+    {
+      "check": "trips that started at T32007 in the study period  vs  SUM(gold.station_day_weather.departures)",
+      "postgresql_sql": "SELECT COUNT(*) FROM public.trips WHERE upper(regexp_replace(start_station_id, '\\s', '', 'g')) = %(code)s AND started_at::date BETWEEN %(start)s AND %(end)s",
+      "source_count": 372,
+      "probable_duplicates": 0,
+      "gold": 372,
+      "result": "PASS"
+    },
+    {
+      "check": "trips that ended at T32007 in the study period  vs  SUM(gold.station_day_weather.arrivals)",
+      "postgresql_sql": "WITH pairs AS (SELECT btrim(regexp_replace(start_station_name, '\\s+', ' ', 'g')) AS nm, upper(regexp_replace(start_station_id, '\\s', '', 'g')) AS code FROM public.trips WHERE start_station_id IS NOT NULL AND start_station_name IS NOT NULL UNION SELECT btrim(regexp_replace(end_station_name, '\\s+', ' ', 'g')), upper(regexp_replace(end_station_id, '\\s', '', 'g')) FROM public.trips WHERE end_station_id IS NOT NULL AND end_station_name IS NOT NULL), uniq AS (SELECT nm, MIN(code) AS code FROM pairs GROUP BY nm HAVING COUNT(DISTINCT code) = 1) SELECT COUNT(*) FROM public.trips t LEFT JOIN uniq u ON t.end_station_id IS NULL AND u.nm = btrim(regexp_replace(t.end_station_name, '\\s+', ' ', 'g')) WHERE t.ended_at::date BETWEEN %(start)s AND %(end)s AND COALESCE(upper(regexp_replace(t.end_station_id, '\\s', '', 'g')), u.code) = %(code)s",
+      "source_count": 436,
+      "probable_duplicates": 0,
+      "gold": 436,
       "result": "PASS"
     }
   ],
@@ -329,6 +415,48 @@
       "station_short_name_clean": "T32007",
       "date": "2026-09-27"
     },
+    "source_recomputation": [
+      {
+        "check": "trips that started at T32007 on 2026-09-27  vs  gold.station_day_weather.departures",
+        "postgresql_sql": "SELECT COUNT(*) FROM public.trips WHERE upper(regexp_replace(start_station_id, '\\s', '', 'g')) = %(code)s AND started_at::date = %(day)s",
+        "source_count": 2,
+        "probable_duplicates": 0,
+        "gold": 2,
+        "result": "PASS"
+      },
+      {
+        "check": "trips that ended at T32007 on 2026-09-27  vs  gold.station_day_weather.arrivals",
+        "postgresql_sql": "WITH pairs AS (SELECT btrim(regexp_replace(start_station_name, '\\s+', ' ', 'g')) AS nm, upper(regexp_replace(start_station_id, '\\s', '', 'g')) AS code FROM public.trips WHERE start_station_id IS NOT NULL AND start_station_name IS NOT NULL UNION SELECT btrim(regexp_replace(end_station_name, '\\s+', ' ', 'g')), upper(regexp_replace(end_station_id, '\\s', '', 'g')) FROM public.trips WHERE end_station_id IS NOT NULL AND end_station_name IS NOT NULL), uniq AS (SELECT nm, MIN(code) AS code FROM pairs GROUP BY nm HAVING COUNT(DISTINCT code) = 1) SELECT COUNT(*) FROM public.trips t LEFT JOIN uniq u ON t.end_station_id IS NULL AND u.nm = btrim(regexp_replace(t.end_station_name, '\\s+', ' ', 'g')) WHERE t.ended_at::date = %(day)s AND COALESCE(upper(regexp_replace(t.end_station_id, '\\s', '', 'g')), u.code) = %(code)s",
+        "source_count": 0,
+        "probable_duplicates": 0,
+        "gold": 0,
+        "result": "PASS"
+      },
+      {
+        "check": "trips that started anywhere on 2026-09-27  vs  gold.daily_weather_ridership.total_trips",
+        "postgresql_sql": "SELECT COUNT(*) FROM public.trips WHERE started_at::date = %(day)s",
+        "source_count": 2693,
+        "probable_duplicates": 0,
+        "gold": 2693,
+        "result": "PASS"
+      },
+      {
+        "check": "trips that started at T32007 in the study period  vs  SUM(gold.station_day_weather.departures)",
+        "postgresql_sql": "SELECT COUNT(*) FROM public.trips WHERE upper(regexp_replace(start_station_id, '\\s', '', 'g')) = %(code)s AND started_at::date BETWEEN %(start)s AND %(end)s",
+        "source_count": 372,
+        "probable_duplicates": 0,
+        "gold": 372,
+        "result": "PASS"
+      },
+      {
+        "check": "trips that ended at T32007 in the study period  vs  SUM(gold.station_day_weather.arrivals)",
+        "postgresql_sql": "WITH pairs AS (SELECT btrim(regexp_replace(start_station_name, '\\s+', ' ', 'g')) AS nm, upper(regexp_replace(start_station_id, '\\s', '', 'g')) AS code FROM public.trips WHERE start_station_id IS NOT NULL AND start_station_name IS NOT NULL UNION SELECT btrim(regexp_replace(end_station_name, '\\s+', ' ', 'g')), upper(regexp_replace(end_station_id, '\\s', '', 'g')) FROM public.trips WHERE end_station_id IS NOT NULL AND end_station_name IS NOT NULL), uniq AS (SELECT nm, MIN(code) AS code FROM pairs GROUP BY nm HAVING COUNT(DISTINCT code) = 1) SELECT COUNT(*) FROM public.trips t LEFT JOIN uniq u ON t.end_station_id IS NULL AND u.nm = btrim(regexp_replace(t.end_station_name, '\\s+', ' ', 'g')) WHERE t.ended_at::date BETWEEN %(start)s AND %(end)s AND COALESCE(upper(regexp_replace(t.end_station_id, '\\s', '', 'g')), u.code) = %(code)s",
+        "source_count": 436,
+        "probable_duplicates": 0,
+        "gold": 436,
+        "result": "PASS"
+      }
+    ],
     "trip": {
       "source_postgresql": {
         "ride_id": "8B7711B6F2C42E9F",
@@ -364,14 +492,19 @@
         "end_station_name": "Salem MBTA - Washington at Federal St",
         "end_lat": 42.52345239346618,
         "end_lng": -70.89611113071442,
+        "start_station_id_restored": false,
+        "end_station_id_restored": false,
         "is_duration_outlier": false,
         "in_study_period": true,
+        "ended_in_study_period": true,
         "bronze_date_loaded": "2026-12-12",
-        "is_probable_duplicate": false
+        "is_probable_duplicate": false,
+        "is_near_duplicate": false
       },
       "gold_trips_enriched": {
         "ride_id": "8B7711B6F2C42E9F",
         "trip_date": "2026-09-27",
+        "end_date": "2026-09-27",
         "started_at": "2026-09-27 17:00:30.957000",
         "ended_at": "2026-09-27 17:18:18.890000",
         "start_hour": 17,
@@ -384,12 +517,15 @@
         "start_region": "Unassigned (no region_id)",
         "start_capacity": 15,
         "start_station_matched": true,
+        "start_station_id_restored": false,
         "end_station_id": "T32005",
         "end_station_name": "Salem MBTA - Washington at Federal St",
         "end_gbfs_station_name": "Salem MBTA - Washington at Federal St",
         "end_region": "Unassigned (no region_id)",
         "end_capacity": 21,
         "end_station_matched": true,
+        "end_station_id_restored": false,
+        "trip_month": "2026-09",
         "day_of_week": "Sunday",
         "day_type": "Weekend/Holiday",
         "tmax_f": 60,
@@ -402,13 +538,15 @@
         "weather_matched": true,
         "is_duration_outlier": false,
         "in_study_period": true,
-        "is_probable_duplicate": false
+        "ended_in_study_period": true,
+        "is_probable_duplicate": false,
+        "is_near_duplicate": false
       }
     },
     "station": {
       "source_mongodb": {
         "_id": {
-          "$oid": "6b1da300392b466a73fef21d"
+          "$oid": "6b1dd9c4f2680c183eca1634"
         },
         "station_id": "c111ef1a-f276-415d-a95e-8e3c4e3a0c03",
         "name": "Salem State University - Bike Path at Loring Ave",
@@ -432,7 +570,7 @@
         "eightd_station_services": [],
         "eightd_has_key_dispenser": false
       },
-      "raw_s3_line": "s3://ds4300-bluebikes/raw/gbfs_station_information/2026-12-12/station_information.jsonl\n{\"_id\": {\"$oid\": \"6b1da300392b466a73fef21d\"}, \"station_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"name\": \"Salem State University - Bike Path at Loring Ave\", \"short_name\": \"T32007 \", \"lon\": -70.89492308465711, \"lat\": 42.502161791724234, \"capacity\": 15, \"rental_uris\": {\"android\": \"https://bos.lft.to/lastmile_qr_scan\", \"ios\": \"https://bos.lft.to/lastmile_qr_scan\"}, \"legacy_id\": \"522\", \"rental_methods\": [\"KEY\", \"CREDITCARD\"], \"has_kiosk\": true, \"station_type\": \"classic\", \"external_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"electric_bike_surcharge_waiver\": false, \"eightd_station_services\": [], \"eightd_has_key_dispenser\": false}",
+      "raw_s3_line": "s3://ds4300-bluebikes/raw/gbfs_station_information/2026-12-12/station_information.jsonl\n{\"_id\": {\"$oid\": \"6b1dd9c4f2680c183eca1634\"}, \"station_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"name\": \"Salem State University - Bike Path at Loring Ave\", \"short_name\": \"T32007 \", \"lon\": -70.89492308465711, \"lat\": 42.502161791724234, \"capacity\": 15, \"rental_uris\": {\"android\": \"https://bos.lft.to/lastmile_qr_scan\", \"ios\": \"https://bos.lft.to/lastmile_qr_scan\"}, \"legacy_id\": \"522\", \"rental_methods\": [\"KEY\", \"CREDITCARD\"], \"has_kiosk\": true, \"station_type\": \"classic\", \"external_id\": \"c111ef1a-f276-415d-a95e-8e3c4e3a0c03\", \"electric_bike_surcharge_waiver\": false, \"eightd_station_services\": [], \"eightd_has_key_dispenser\": false}",
       "silver_stations": {
         "station_short_name": "T32007",
         "gbfs_station_id": "c111ef1a-f276-415d-a95e-8e3c4e3a0c03",
@@ -451,7 +589,7 @@
         "rental_uri_ios": "https://bos.lft.to/lastmile_qr_scan",
         "rental_method_count": 2,
         "eightd_service_count": 0,
-        "source_document_id": "6b1da300392b466a73fef21d",
+        "source_document_id": "6b1dd9c4f2680c183eca1634",
         "bronze_date_loaded": "2026-12-12"
       },
       "silver_station_rental_methods": [
@@ -465,7 +603,11 @@
         "capacity": 15,
         "lat": 42.502161791724234,
         "lon": -70.89492308465711,
+        "first_active_date": "2026-07-01",
+        "last_active_date": "2026-09-30",
+        "days_in_service": 92,
         "trip_date": "2026-09-27",
+        "trip_month": "2026-09",
         "day_of_week": "Sunday",
         "day_type": "Weekend/Holiday",
         "departures": 2,
@@ -492,7 +634,7 @@
     "weather": {
       "source_mongodb": {
         "_id": {
-          "$oid": "6b1da300392b466a73fef49e"
+          "$oid": "6b1dd9c4f2680c183eca18b5"
         },
         "WSF2": "36.0",
         "STATION": "USW00014739",
@@ -511,7 +653,7 @@
         "TMIN": "56",
         "LATITUDE": "42.36057"
       },
-      "raw_s3_line": "s3://ds4300-bluebikes/raw/noaa_daily_weather/2026-12-12/daily_summaries.jsonl\n{\"_id\": {\"$oid\": \"6b1da300392b466a73fef49e\"}, \"WSF2\": \"36.0\", \"STATION\": \"USW00014739\", \"WSF5\": \"50.1\", \"SNOW\": \"0.0\", \"LONGITUDE\": \"-71.00975\", \"ELEVATION\": \"3.2\", \"PRCP\": \"1.50\", \"NAME\": \"BOSTON LOGAN INTERNATIONAL AIRPORT, MA US\", \"DATE\": \"2026-09-27\", \"WDF2\": \"   40\", \"AWND\": \"25.50\", \"WDF5\": \"   50\", \"WT01\": \"    1\", \"TMAX\": \"60\", \"TMIN\": \"56\", \"LATITUDE\": \"42.36057\"}",
+      "raw_s3_line": "s3://ds4300-bluebikes/raw/noaa_daily_weather/2026-12-12/daily_summaries.jsonl\n{\"_id\": {\"$oid\": \"6b1dd9c4f2680c183eca18b5\"}, \"WSF2\": \"36.0\", \"STATION\": \"USW00014739\", \"WSF5\": \"50.1\", \"SNOW\": \"0.0\", \"LONGITUDE\": \"-71.00975\", \"ELEVATION\": \"3.2\", \"PRCP\": \"1.50\", \"NAME\": \"BOSTON LOGAN INTERNATIONAL AIRPORT, MA US\", \"DATE\": \"2026-09-27\", \"WDF2\": \"   40\", \"AWND\": \"25.50\", \"WDF5\": \"   50\", \"WT01\": \"    1\", \"TMAX\": \"60\", \"TMIN\": \"56\", \"LATITUDE\": \"42.36057\"}",
       "silver_weather_daily": {
         "weather_station_id": "USW00014739",
         "weather_station_name": "BOSTON LOGAN INTERNATIONAL AIRPORT, MA US",
@@ -532,11 +674,12 @@
         "wt_heavy_fog": false,
         "wt_thunder": false,
         "wt_smoke_haze": false,
-        "source_document_id": "6b1da300392b466a73fef49e",
+        "source_document_id": "6b1dd9c4f2680c183eca18b5",
         "bronze_date_loaded": "2026-12-12"
       },
       "gold_daily_weather_ridership": {
         "trip_date": "2026-09-27",
+        "trip_month": "2026-09",
         "day_of_week": "Sunday",
         "day_type": "Weekend/Holiday",
         "total_trips": 2693,
@@ -545,12 +688,14 @@
         "ebike_trips": 1227,
         "classic_trips": 1466,
         "trips_from_gbfs_stations": 2555,
+        "near_duplicate_trips": 0,
+        "stations_in_service": 581,
+        "docks_in_service": 10225,
         "casual_share": 0.2488,
         "ebike_share": 0.4556,
         "avg_duration_minutes": 13.78,
-        "median_duration_minutes": 7.88,
-        "docks_in_service": 10279,
-        "trips_per_dock": 0.2486,
+        "median_duration_minutes": 7.9,
+        "trips_per_dock": 0.2499,
         "tmax_f": 60,
         "tmin_f": 56,
         "prcp_in": 1.5,
@@ -566,5 +711,6 @@
       }
     }
   },
+  "checks_total": 27,
   "failed": []
 }

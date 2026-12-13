@@ -1,5 +1,5 @@
 # Pipeline image: Python 3.11 + Java 17 + PySpark 3.5 + Apache Iceberg + AWS connectors.
-FROM python:3.11-slim-bookworm
+FROM python:3.11.18-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

@@ -17,7 +17,7 @@ Evidence: [`docs/generated/step6_validation_report.md`](generated/step6_validati
 Differences, explained:
 
 * **Source → raw → clean: none.** No rows are lost on the way to silver; the trip de-duplication removed
-  0 rows (Step 4).
+  0 rows, and the 425 near duplicates are flagged, not removed (Step 4).
 * **Trips, curated.** `trips_enriched` keeps every trip (left joins). The daily table sums to 87 fewer
   trips (1,668,078): the 87 trips that started on 2026-06-30, before the study period, have no weather
   day. (Probable duplicates would also be excluded, but there were 0.) The station-day table sums to
@@ -43,19 +43,34 @@ Differences, explained:
 | silver.regions | `region_id` | 17 | 0 | 0 |
 | silver.weather_daily | (`weather_station_id`, `weather_date`) | 92 | 0 | 0 |
 | gold.trips_enriched | `ride_id` | 1,668,165 | 0 | 0 |
-| gold.station_day_weather | (`station_id`, `trip_date`) | 53,820 | 0 | 0 |
+| gold.station_day_weather | (`station_id`, `trip_date`) | 52,886 | 0 | 0 |
 | gold.daily_weather_ridership | `trip_date` | 92 | 0 | 0 |
 
 Keys that are not unique by design are checked for NULLs only: `trips_enriched.trip_date` (every trip
 has a date), `start_station_id` on every row where `start_station_matched`, `trip_date` on every row
 where `weather_matched`, and the joined attributes (`capacity`, `region_name`, `precip_category`,
-`tmax_f`) on the station-day and daily tables. All have 0 NULLs.
+`first_active_date` on the station-day table; `precip_category`, `tmax_f`, `trip_month`,
+`docks_in_service` on the daily table). All have 0 NULLs. The station-day check also requires
+`capacity > 0` on every row, because every per-dock measure divides by it: 0 rows break it (GBFS lists
+6 to 53 docks per station).
 
-Six aggregate reconciliations also **PASS**, e.g. Σ `daily.total_trips` = trips that started in the
-study period (1,668,078 = 1,668,078); Σ `station_day.departures` = study-period trips with a GBFS start
-station (1,584,319 = 1,584,319); Σ `station_day.arrivals` = trips ending in the study period at a GBFS
-station (1,582,030 = 1,582,030); station-day rows = 585 stations × 92 days (53,820).
-**Overall: 19 of 19 checks pass.**
+Nine aggregate reconciliations, each computing one quantity two independent ways, also **PASS**:
+
+| Check | Left | Right |
+|---|---|---|
+| `trips_enriched` rows = silver trips that started or ended in the study period | 1,668,165 | 1,668,165 |
+| Σ `daily.total_trips` = trips that started in the study period | 1,668,078 | 1,668,078 |
+| Σ `station_day.departures` = study-period trips with a GBFS start station | 1,584,319 | 1,584,319 |
+| Σ `station_day.arrivals` = trips that ended in the study period at a GBFS station | 1,582,251 | 1,582,251 |
+| Σ `daily.trips_from_gbfs_stations` = Σ `station_day.departures` | 1,584,319 | 1,584,319 |
+| `station_day` rows = Σ over stations of their days in service | 52,886 | 52,886 |
+| `station_day` rows outside their station's service window | 0 | 0 |
+| Σ `daily.docks_in_service` = Σ `station_day.capacity` | 930,931 | 930,931 |
+| `daily` rows = days in the study period | 92 | 92 |
+
+Unique (`station_id`, `trip_date`), no row outside a window and a row count equal to the windows' total
+length together prove the station-day grid has no gaps and no duplicates.
+**Overall: 27 of 27 checks pass** (13 key checks, 9 reconciliations, 5 source recounts, below).
 
 ## 6.3 By-hand trace of three records
 
@@ -99,14 +114,26 @@ University, note the trailing space), trip **`8B7711B6F2C42E9F`**, and weather d
 3. *Silver (`weather_daily`)*: trimmed and typed: `prcp_in` 1.5 (DOUBLE), `tmax_f` 60 (INT),
    `fastest_2min_wind_dir_deg` 40, `wt_fog` true.
 4. *Gold (`daily_weather_ridership`)*: 2,693 trips that day (2,023 member, 670 casual; 1,227 e-bike,
-   1,466 classic), 2,555 of them from GBFS stations; `Heavy rain`, `Cool (<65F)`, `Weekend/Holiday`.
+   1,466 classic), 2,555 of them from GBFS stations; 581 stations with 10,225 docks in service that day,
+   so 0.25 trips per dock; `Heavy rain`, `Cool (<65F)`, `Weekend/Holiday`.
 
-**Checked by hand, outside the pipeline.** We recomputed the gold numbers above directly from the
-downloaded source files with a few lines of Python (reading the CSVs and JSON, no Spark, no pipeline
-code). The results match the pipeline exactly: 2,693 trips started on 2026-09-27, of which 2,023 member,
-670 casual, 1,227 e-bike, 1,466 classic, and 2,555 from a station code in the GBFS snapshot; 2 trips
-started at `T32007` that day and 0 ended there; the GBFS document has `short_name` `"T32007 "`,
-capacity 15 and no `region_id`; NOAA has `PRCP` 1.50 and `TMAX` 60 with `WT01` present.
+**Recounted outside the pipeline, on every run.** Step 6 counts the traced gold numbers again straight
+from the source system, with plain SQL on PostgreSQL `public.trips` and no Spark or pipeline code:
+station codes compared with whitespace removed and upper-cased, a missing end code taken from the
+station name by the same rule as Step 4, and probable duplicates subtracted (the gold tables exclude
+them; there are none). A mismatch fails the pipeline like any other check. The SQL of each count is
+printed in [`step6_record_traces.md`](generated/step6_record_traces.md) §4.
+
+| Counted in PostgreSQL | Gold number | Source | Gold |
+|---|---|---|---|
+| trips that started at `T32007` on 2026-09-27 | `station_day_weather.departures` | 2 | 2 |
+| trips that ended at `T32007` on 2026-09-27 | `station_day_weather.arrivals` | 0 | 0 |
+| trips that started anywhere on 2026-09-27 | `daily_weather_ridership.total_trips` | 2,693 | 2,693 |
+| trips that started at `T32007` in the study period | Σ `station_day_weather.departures` | 372 | 372 |
+| trips that ended at `T32007` in the study period | Σ `station_day_weather.arrivals` | 436 | 436 |
+
+(An earlier version of this section described a one-off recount with a Python script that was not kept;
+the audit replaced it with this recount, which runs and is recorded every time.)
 
 ## 6.4 The whole pipeline runs in `docker compose up`
 
@@ -116,28 +143,46 @@ built into its image) with its DuckDB sidecar `floci-duck`; and the one-shot `pi
 starts only when PostgreSQL, MongoDB and Floci are healthy (`depends_on: condition: service_healthy`).
 The pipeline runs [`run_pipeline.sh`](../run_pipeline.sh): preflight → Step 2 (create and **bootstrap
 the source systems**) → Steps 3–7. Each step's duration is recorded in
-[`docs/generated/pipeline_run_timings.csv`](generated/pipeline_run_timings.csv). Final run (run 2 below):
-preflight 1 s, Step 2 20 s, Step 3 31 s, Step 4 167 s, Step 5 59 s, Step 6 41 s, Step 7 6 s, 5 min 25 s
-in total.
+[`docs/generated/pipeline_run_timings.csv`](generated/pipeline_run_timings.csv). Recorded run (the final
+test's run 2 below): preflight 1 s, Step 2 12 s, Step 3 25 s, Step 4 199 s, Step 5 66 s, Step 6 103 s,
+Step 7 9 s, 6 min 55 s in total.
 
 ## Verification status
 
-What was actually executed:
+Every test below started from a **clean environment**: `docker compose down -v` (all four project volumes
+removed), the pipeline image deleted, a fresh copy of the repository (only what git tracks: no trip data,
+no cached state), `docker compose build --no-cache`, then `docker compose up --exit-code-from pipeline` on
+empty volumes (run 1). A plain `docker compose up` followed the same day on the volumes run 1 left behind
+(run 2), and Floci's state was then read back through the S3, Glue and Athena APIs. All times 2026-12-12,
+UTC.
 
-| Run (2026-12-12, UTC) | Command | Result |
-|---|---|---|
-| 1 · 19:32–19:38 (incl. image build) | `docker compose up --build --exit-code-from pipeline` on **empty volumes** (no databases, empty Floci) with `docs/generated/` emptied | exit 0, 19/19 checks; Glue lists the 9 Iceberg tables; the 5 saved queries were created and run |
-| 2 · 19:39–19:45 | same command, same volumes (same-day re-run) | exit 0, identical counts and query results; every bronze prefix had its 2 objects replaced; the 5 saved queries were updated in place (same ids). This run produced the files in `docs/generated/` and `results/athena/` |
+| Test | Code | Run 1: empty volumes | Run 2: same day, same volumes |
+|---|---|---|---|
+| Before the audit, 22:28–22:43 | commit `de4e9eb` | exit 0, 19 of 19 checks; Step 2 downloaded the three trip files from the public Bluebikes bucket | exit 0, identical counts and query results |
+| Final, 23:22–23:40 | the audited code | exit 0, 27 of 27 checks (image build 3 min 54 s, pipeline 6 min 13 s) | exit 0, 27 of 27 checks, identical counts and query results (6 min 55 s). **This run produced the files in `docs/generated/` and `results/athena/`.** |
 
-**Checked after the runs:**
+In the final test the three trip files were copied into the fresh copy's `data/downloads/` from the files
+the first test had downloaded, so Bluebikes was not asked for them again; Step 2 checked all six source
+files against their SHA-256 and all matched. The download code is unchanged since the first test, and the
+final checksum step also ran on a real download (the October file, fetched once to check how Bluebikes
+cut it; see [02_source_systems.md §2.4](02_source_systems.md#24-how-bluebikes-cuts-the-monthly-files-and-the-study-periods-edges)).
 
-* **Floci's state**, read back through the AWS APIs: 5 saved queries (each name once), exactly 2
-  objects in every `raw/` prefix, 6 silver and 3 gold tables in Glue, one bucket.
-* **Same numbers as before the switch to Floci.** The Step 2–6 evidence of both runs is identical to
-  our earlier test runs apart from timestamps, the bucket name and MongoDB ObjectIds. Step 3 differs
-  only in "objects replaced" (0 on empty volumes) and in the JSON Lines MD5s (new ObjectIds).
-* **Two engines agree.** The Athena results (DuckDB inside Floci) equal, cell by cell for all five
-  queries, the results Spark SQL computed from the same gold tables in the earlier test runs.
+**Checked after the final test:**
+
+* **Nothing duplicated by the re-run.** Every `raw/<dataset>/2026-12-12/` prefix holds exactly 2 objects
+  (run 2 replaced the 2 that run 1 wrote: `objects_replaced_in_prefix` = 2), Glue lists 6 silver and 3 gold
+  tables, and the workgroup holds each of the 6 saved queries once (run 2 updated them in place, with the
+  same ids).
+* **Identical results.** The six query results and the stored SQL are byte for byte the same in both
+  runs. The Step 2–7 evidence differs only where it must: timestamps, MongoDB ObjectIds (Step 2 re-inserts
+  the documents, so the JSON Lines MD5s change), Iceberg metadata file names, "created" vs. "updated" for
+  the saved queries, and the objects replaced in each prefix. The trip export has the same MD5
+  (`2e33a4e2d1653172c7e47bf3ed3d0d6e`) in every run.
+* **Same results as the earlier runs.** The final results equal those of the last development run (on
+  reused volumes) and of a clean run made just before the last code change, the `capacity > 0` rule,
+  which changes no row and no result.
+* **Two engines agree.** Every saved query, run again with Spark SQL on the same gold tables, returns
+  exactly Athena's (DuckDB's) result, cell by cell: 6 queries, 59 rows.
 
 **What this does not show.** Floci answers the same S3, Glue, Athena and STS API calls as AWS, so these
 runs show that the code is correct. They say nothing about speed or cost on real AWS, and Floci's
@@ -146,9 +191,5 @@ it should need nothing more than real credentials and no `AWS_ENDPOINT_URL`, but
 
 **History.** Before Floci, the pipeline was tested four times with a local S3-compatible server
 (SeaweedFS) and Spark SQL standing in for Athena. That test mode was removed once Floci provided S3,
-Glue and Athena together.
-
-**Downloads.** The trip files and the GBFS snapshot were cached from the profiling step, so their
-download URLs were checked separately (HTTP 200; the trip files' sizes equal the cached files:
-21,350,439, 22,461,227 and 132,839,377 bytes). The pipeline's own download code ran when it fetched the
-NOAA file in an earlier test run. A fresh clone downloads the trip files on its first run.
+Glue and Athena together. The requirements audit ([08_requirements_audit.md](08_requirements_audit.md))
+lists every change made since the first clean test.

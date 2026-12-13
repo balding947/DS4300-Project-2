@@ -21,7 +21,7 @@ schema. Every column is then cast explicitly:
 
 | Silver table | Typed columns |
 |---|---|
-| `trips` | `ride_id`, `rideable_type`, `member_casual`, station names and ids: STRING · `started_at`, `ended_at`: TIMESTAMP_NTZ (local Boston wall-clock time, as published) · `start_lat/lng`, `end_lat/lng`, `duration_minutes`: DOUBLE · `trip_date`, `end_date`, `bronze_date_loaded`: DATE · `start_hour`: INT · `is_duration_outlier`, `in_study_period`, `is_probable_duplicate`: BOOLEAN |
+| `trips` | `ride_id`, `rideable_type`, `member_casual`, station names and ids: STRING · `started_at`, `ended_at`: TIMESTAMP_NTZ (local Boston wall-clock time, as published, milliseconds kept) · `start_lat/lng`, `end_lat/lng`, `duration_minutes` (from the millisecond timestamps): DOUBLE · `trip_date`, `end_date`, `bronze_date_loaded`: DATE · `start_hour`: INT · `is_duration_outlier`, `in_study_period`, `ended_in_study_period`, `is_probable_duplicate`, `is_near_duplicate`, `start_station_id_restored`, `end_station_id_restored`: BOOLEAN |
 | `stations` | codes, names, URIs: STRING · `lat`, `lon`: DOUBLE · `capacity`, `rental_method_count`, `eightd_service_count`: INT · `has_kiosk`, `electric_bike_surcharge_waiver`, `eightd_has_key_dispenser`: BOOLEAN |
 | `station_rental_methods` | `station_short_name`, `rental_method`: STRING |
 | `station_eightd_services` | `station_short_name`, `service_json`: STRING |
@@ -46,9 +46,12 @@ each child row carries `station_short_name`, the parent's join key.
 
 ## 4.4 Normalizing the join keys
 
-`normalize_key()` in `spark_utils.py`: strip diacritical marks (`translate` of accented letters to
-plain ones), remove all whitespace, upper-case, and turn empty strings into NULL. It is applied to every
-join key: trip `start_station_id` / `end_station_id` / `ride_id`, GBFS `short_name` and `region_id`, the
+`normalize_key()` in `spark_utils.py`: strip diacritical marks, remove all whitespace, upper-case, and
+turn empty strings into NULL. Diacritics: every accented Latin letter from U+00C0 to U+024F is mapped to
+its base letter with Unicode's own decompositions (276 letters, built in code rather than typed by hand),
+letters that have no decomposition are mapped explicitly (Ø→O, Ł→L, Đ→D, Ħ→H, …), and any remaining
+combining mark is removed, so `Montréal` → `MONTREAL` and `Łódź` → `LODZ`. It is applied to every join
+key: trip `start_station_id` / `end_station_id` / `ride_id`, GBFS `short_name` and `region_id`, the
 regions' `region_id`, and the NOAA station id. Display text (names) only gets whitespace trimmed and
 collapsed.
 
@@ -68,6 +71,12 @@ but only by accident, and any trip written without the space would not.
 distinct station codes are purely numeric, so no zero-padding is needed, and the NOAA station
 `USW00014739` stays text.
 
+**Missing station codes restored.** 237 trips have an end-station *name* but no end-station code (all
+e-bikes, ending at 83 different stations, all with end coordinates). The trip files themselves say which code each name
+belongs to: a name that is used with exactly one code anywhere in the files gives that code back
+(`end_station_id_restored = true`). No station name is used with more than one code, so no guess is ever
+needed; 0 start codes needed restoring. Without this, those 237 arrivals could not join to GBFS.
+
 ## 4.5 Duplicates: checked, removed or flagged, counted
 
 | Dataset | Key | NULL-key rows dropped | Exact duplicate rows | Duplicate-key rows removed | Clean rows |
@@ -79,9 +88,17 @@ distinct station codes are purely numeric, so no zero-padding is needed, and the
 
 Method: rows whose key is NULL are dropped and counted; exact duplicate rows are counted with
 `dropDuplicates()`; for each key only the first row (`row_number() = 1`) is kept and the rest are
-counted as removed. **Logical trip duplicates**, meaning the same start and end timestamps to the
-millisecond, stations, bike type and rider type under a different `ride_id`, are *flagged*
-(`is_probable_duplicate`) rather than deleted, because two friends can start together: **0 flagged**.
+counted as removed. Two looser levels are *flagged*, not deleted:
+
+* **Probable duplicates** (`is_probable_duplicate`): the same start and end timestamps to the
+  millisecond, stations, bike type and rider type under a different `ride_id`, i.e. the same trip written
+  twice. **0 flagged.** Excluded from the demand counts in Step 5.
+* **Near duplicates** (`is_near_duplicate`): the previous trip on the same route, bike type and rider type
+  started *and* ended within 2 seconds. **425 flagged.** Two bikes undocked and docked side by side are
+  most likely friends riding together, i.e. real demand, so they stay in the counts; the flag lets an
+  analyst exclude them. (The probable-duplicate rule alone can hardly ever fire, so this level is what
+  actually tests the data for duplicates.)
+
 `Hingham` is the name of two different region ids; that is not a duplicate (different keys) and is
 reported, not removed.
 
@@ -89,10 +106,12 @@ Other flags on `silver.trips` (kept, never deleted):
 
 | Flag | Rows | Used later |
 |---|---|---|
-| `is_duration_outlier` (> 24 h or negative) | 1,154 | excluded from duration averages, still counted as demand |
-| `in_study_period = false` (started 2026-06-30, inside the July file) | 87 | excluded from day-level metrics |
+| `is_duration_outlier` (> 24 h or negative); 1,127 of them never reached a dock | 1,154 | excluded from duration averages, still counted as demand |
+| `in_study_period = false` (started 2026-06-30, inside the July file) | 87 | not counted as departures; counted as July 1 arrivals (`ended_in_study_period = true`) |
+| `is_near_duplicate` | 425 | kept as demand (see above) |
+| `end_station_id_restored` | 237 | join to GBFS like any other trip |
 | `start_station_id IS NULL` (e-bike unlocked away from a dock) | 1,012 | kept in `trips_enriched`, no station join |
-| `end_station_id IS NULL` | 3,516 | kept in `trips_enriched`, no station join |
+| `end_station_id IS NULL` (after restoring 237) | 3,279 | kept in `trips_enriched`, no station join |
 
 ## 4.6 Silver Iceberg tables
 

@@ -31,7 +31,7 @@ The final report is [`report/DS4300_Project2_Bluebikes_ELT.pdf`](report/DS4300_P
 ```
  public sources ─► source systems (docker) ─► S3 bronze ─────────────► Spark: silver (Iceberg) ─► Spark: gold (Iceberg) ─► Athena saved queries
  trip CSVs        PostgreSQL 16 public.trips   raw/bluebikes_trips/<date>/trips.csv.gz          bluebikes_silver.*        bluebikes_gold.*        bq1_* / bq2_*
- GBFS JSON        MongoDB 7 gbfs.*             raw/gbfs_station_information/<date>/*.jsonl      (typed, flattened,        (joined, curated,       (5 queries, workgroup
+ GBFS JSON        MongoDB 7 gbfs.*             raw/gbfs_station_information/<date>/*.jsonl      (typed, flattened,        (joined, curated,       (6 queries, workgroup
                                                raw/gbfs_system_regions/<date>/*.jsonl            keys normalized,          registered in the        primary)
  NOAA JSON        MongoDB 7 noaa.*             raw/noaa_daily_weather/<date>/*.jsonl             de-duplicated)            Glue Data Catalog)
                                                + _manifest.json per dataset/day
@@ -71,7 +71,14 @@ committed. Every source file lives in `data/downloads/`:
 | `noaa_daily_summaries_USW00014739_2026-07-01_2026-09-30.json` | 27 KB | committed; from the NOAA NCEI Access Data Service (`dataset=daily-summaries`, station `USW00014739`) |
 
 To download the trip files yourself instead (optional), save them under these names in `data/downloads/`:
-Step 2 uses any file that is already there and does not request it again.
+Step 2 uses any file that is already there and does not request it again. Either way, Step 2 compares every
+file with the SHA-256 of the copy our results come from (`SOURCE_SHA256` in `pipeline/config.py`) and warns
+if Bluebikes has re-published it, because every count downstream would then change.
+
+Bluebikes files each trip under the month it *ended*: the July file holds 87 trips that started on June 30
+(kept as July 1 arrivals). The October file, however, is cut by *start* month, so the few trips that started
+on September 30 and ended on October 1 are in no published file; see
+[docs/02_source_systems.md](docs/02_source_systems.md#24-how-bluebikes-cuts-the-monthly-files-and-the-study-periods-edges).
 
 ## How to run
 
@@ -83,7 +90,7 @@ docker compose up --build --exit-code-from pipeline
 ```
 
 `--exit-code-from pipeline` stops the other containers when the pipeline ends and returns its exit code
-(0 = every step and all 19 validation checks passed). The first run downloads ≈ 180 MB of trip files once
+(0 = every step and all 27 validation checks passed). The first run downloads ≈ 177 MB of trip files once
 into `data/downloads/` and pulls the Floci images.
 
 * Results: Athena query results in `results/athena/`, evidence in `docs/generated/` (including
@@ -123,14 +130,17 @@ pipeline/
   step5_integrate.py           Spark: joins, join-failure analysis, gold Iceberg tables
   step6_validate.py            counts raw->clean->curated, key checks, record traces
   step7_serve.py               Glue inventory + Athena saved queries and their results
-  sql/                         the five saved Athena queries
-docs/                       step-by-step documentation (01-07) + generated evidence
+  sql/                         the six saved Athena queries
+docs/                       step-by-step documentation (01-07), the requirements audit (08) + generated evidence
 results/athena/             saved-query results (CSV) and the stored SQL
 report/                     the report deck (PDF, PPTX), its generator and the course template it fills
 data/downloads/             cached source files (trip files are git-ignored and re-downloaded)
 ```
 
 ## Checklist → evidence
+
+A full audit against the assignment, item by item, with the problems it found and how each was fixed:
+[docs/08_requirements_audit.md](docs/08_requirements_audit.md).
 
 | Step | Requirement | Where it is satisfied |
 |---|---|---|
@@ -141,7 +151,7 @@ data/downloads/             cached source files (trip files are git-ignored and 
 | 1 | Initial pipeline configuration plan | §1.4 |
 | 2 | Provided datasets in appropriate source systems + reason | PostgreSQL (trips), MongoDB (GBFS) — [docs/02_source_systems.md](docs/02_source_systems.md), [step2](pipeline/step2_bootstrap_sources.py) |
 | 2 | Third dataset in appropriate source system + reason | MongoDB `noaa.daily_summaries` — docs/02 |
-| 2 | Baseline row/document counts | [docs/generated/step2_baseline_counts.md](docs/generated/step2_baseline_counts.md) |
+| 2 | Baseline row/document counts | [docs/generated/step2_baseline_counts.md](docs/generated/step2_baseline_counts.md) (also: how each monthly file is cut, SHA-256 of every source file) |
 | 3 | Repeatable Python extract, no transformation | [step3_extract_load.py](pipeline/step3_extract_load.py) — [docs/03_bronze.md](docs/03_bronze.md) |
 | 3 | S3 `raw/<dataset>/<date_loaded>/`, appropriate format | gzip CSV / JSON Lines — docs/03 |
 | 3 | Manifest per dataset (system, extract time, files, rows) | `_manifest.json` in S3 + [docs/generated/manifests/](docs/generated/manifests/) |
@@ -150,19 +160,19 @@ data/downloads/             cached source files (trip files are git-ignored and 
 | 4 | Read raw files in S3 with Spark | [step4_clean.py](pipeline/step4_clean.py) (`s3a://`) — [docs/04_cleaning.md](docs/04_cleaning.md) |
 | 4 | Explicit types for all attributes | explicit schemas + casts; cast failures counted |
 | 4 | Flatten nested JSON, explode arrays to child tables | `rental_uris` → columns; `rental_methods`, `eightd_station_services` → child tables |
-| 4 | Normalize join keys | `normalize_key()` (diacritics, whitespace, case; strings keep leading zeros) |
-| 4 | Duplicates removed/flagged with counts | [docs/generated/step4_cleaning_report.md](docs/generated/step4_cleaning_report.md) |
+| 4 | Normalize join keys | `normalize_key()` (diacritics of every Latin letter, whitespace, case; strings keep leading zeros); missing station codes restored from the station name |
+| 4 | Duplicates removed/flagged with counts | [docs/generated/step4_cleaning_report.md](docs/generated/step4_cleaning_report.md): key duplicates removed, probable and near duplicates flagged |
 | 4 | Cleaned datasets as Iceberg tables | `bluebikes_silver`: trips, stations, station_rental_methods, station_eightd_services, regions, weather_daily |
 | 5 | Join the three datasets on normalized keys | [step5_integrate.py](pipeline/step5_integrate.py) — [docs/05_integration.md](docs/05_integration.md) |
 | 5 | Join failures on each side + hypotheses | [docs/generated/step5_integration_report.md](docs/generated/step5_integration_report.md) + docs/05 |
 | 5 | Curated Iceberg tables answering the BQs | `bluebikes_gold`: trips_enriched, station_day_weather, daily_weather_ridership |
 | 5 | What one row of each table means | docs/05 |
 | 6 | Row counts raw → clean → curated, differences explained | [docs/generated/step6_validation_report.md](docs/generated/step6_validation_report.md) — [docs/06_validation.md](docs/06_validation.md) |
-| 6 | Curated join keys not null / unique where expected | step6 report §2 |
-| 6 | By-hand trace of three records | [docs/06_validation.md](docs/06_validation.md) + [step6_record_traces.md](docs/generated/step6_record_traces.md) |
+| 6 | Curated join keys not null / unique where expected | step6 report §2 (13 key checks) and §3 (9 reconciliations) |
+| 6 | By-hand trace of three records | [docs/06_validation.md](docs/06_validation.md) + [step6_record_traces.md](docs/generated/step6_record_traces.md), with the traced numbers recounted from PostgreSQL in plain SQL |
 | 6 | Whole pipeline incl. source bootstrap in `docker compose up` | [docker-compose.yml](docker-compose.yml), [run_pipeline.sh](run_pipeline.sh) |
 | 7 | Curated tables registered in Glue Data Catalog | Iceberg `GlueCatalog` (Glue on Floci); inventory in `docs/generated/step7_query_results.md` — [docs/07_serving.md](docs/07_serving.md) |
-| 7 | ≥ 3 Athena views / saved queries | 5 Athena saved queries (named queries) from [pipeline/sql/](pipeline/sql/) |
+| 7 | ≥ 3 Athena views / saved queries | 6 Athena saved queries (named queries) from [pipeline/sql/](pipeline/sql/) |
 | 7 | Query results in the final report | [report/](report/) slide deck |
 | 7 | Business questions answered from the queries | docs/07 + slide deck |
 | + | Don't spam sources; large data not in git but available | cached downloads; trip files fetched from the public bucket; small GBFS/NOAA snapshots committed |
@@ -170,13 +180,17 @@ data/downloads/             cached source files (trip files are git-ignored and 
 
 ## Verification status
 
-* **Verified on Floci:** two complete `docker compose up --build --exit-code-from pipeline` runs on
-  2026-12-12, the first on empty volumes and the second a same-day re-run. Both exited 0 with 19/19
-  validation checks passing and identical counts and query results; the re-run replaced each bronze
-  prefix's 2 objects and updated the 5 saved queries in place. The evidence in `docs/generated/` and
-  `results/athena/` comes from the second run.
-* **Cross-checked:** the Athena results (DuckDB inside Floci) equal the results Spark SQL computed from the
-  same gold tables in earlier test runs, cell by cell.
+* **Clean environment, then a same-day re-run (2026-12-12).** With all project volumes removed, the
+  pipeline image deleted and a fresh copy of the repository, `docker compose build --no-cache` and
+  `docker compose up --exit-code-from pipeline` exited 0 with 27 of 27 validation checks passing. A
+  second, plain `docker compose up` on the same volumes also exited 0 with byte-identical query results.
+  It replaced each bronze prefix's 2 objects instead of adding to them and updated the 6 saved queries in
+  place (same ids), so Floci held no duplicated objects, tables or saved queries. The evidence in
+  `docs/generated/` and `results/athena/` comes from that second run. The same test on the code before the
+  audit also passed, and it downloaded the trip files from the public Bluebikes bucket.
+* **Cross-checked:** every saved query, run again with Spark SQL on the same gold tables, returns exactly
+  Athena's (DuckDB's) result, cell by cell.
 * **Not tested:** real AWS. Floci shows the code is correct, not how fast or cheap it would be on AWS.
 
-Details (commands, times, checks): [docs/06_validation.md](docs/06_validation.md#verification-status).
+Details (commands, times, checks): [docs/06_validation.md](docs/06_validation.md#verification-status);
+what the audit found and changed: [docs/08_requirements_audit.md](docs/08_requirements_audit.md).
