@@ -4,3 +4,7 @@
 *.sql  text eol=lf
 *.yml  text eol=lf
 Dockerfile text eol=lf
+
+# The committed source snapshots are checked against their SHA-256 (SOURCE_SHA256 in pipeline/config.py):
+# store and check them out byte for byte, never with converted line endings.
+data/downloads/* -text
