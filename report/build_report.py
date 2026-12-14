@@ -820,8 +820,11 @@ class Report:
         by_letter = self.j["stations_to_regions"].get("stations_null_region_id_by_code_letter", {})
         towns = [(CODE_LETTER_TOWNS[k], v) for k, v in sorted(by_letter.items(), key=lambda kv: -kv[1])
                  if k in CODE_LETTER_TOWNS]
-        self.unassigned = ", ".join(f"{t} {v}" for t, v in towns) if towns else "newer service areas"
-        self.unassigned_towns = and_list([t for t, _ in towns]) if towns else "newer service areas"
+        rest = sum(by_letter.values()) - sum(v for _, v in towns)     # codes whose letter names no town
+        self.unassigned = (", ".join(f"{t} {v}" for t, v in towns) + (f", {rest} others" if rest else "")
+                           if towns else "newer service areas")
+        self.unassigned_towns = ((("mostly " if rest else "") + and_list([t for t, _ in towns]))
+                                 if towns else "newer service areas")
         self.gold = d.integ["gold_row_counts"]
         self.tc, self.sc = d.clean["bluebikes_trips"], d.clean["gbfs_station_information"]
         self.run_secs = sum(int(r["seconds"]) for r in d.timings)
@@ -1016,7 +1019,8 @@ class Report:
             img = T.shape(s, f"Image {i}")
             T.move(img, y=T.geom(img)[1] + dy)
         add_panel(s, 1.12, 5.6, 11.09, 0.64, para(
-            B("docker compose up: "), "postgres, mongo, floci and floci-duck start and pass their health checks; then the "
+            B("docker compose up: "), "postgres, mongo and floci (with its floci-duck sidecar) start and pass their health checks; "
+            "then the "
             "one-shot ", M("pipeline"), " container runs ", M("run_pipeline.sh"), ", Steps 2 → 7, and Step 6 checks counts, "
             "keys and record traces across every layer."), size=11, line=1.25, inset=0.15)
         return s
@@ -1056,7 +1060,7 @@ class Report:
             bullet(f"{mins} min {secs} s of pipeline steps in the recorded run; the first run also pulls images, builds "
                    f"the pipeline image and downloads ≈{self.trip_bytes / 1e6:.0f} MB of trip files"),
             para(B("The whole pipeline, nothing by hand"), before=7),
-            bullet("Starts PostgreSQL, MongoDB, Floci and its DuckDB sidecar, waits for their health checks, then sets up "
+            bullet("Starts PostgreSQL, MongoDB and Floci (with its DuckDB sidecar), waits for their health checks, then sets up "
                    f"both source systems and runs Steps 2 to 7; exit code 0 means all {len(self.checks)} checks passed"),
             para(("Containers and step times: Appendix D", {"italic": True, "color": GRAY}), before=6),
         ], size=11.5, before=3)
@@ -1202,7 +1206,7 @@ class Report:
                    f"station + date): {t['duplicate_key_rows_removed']} found"),
             bullet(B("Flagged, kept: "), f"{t['probable_duplicates_flagged']} probable duplicates (same times to the "
                    f"millisecond, route, bike and rider, new ride_id); {t['near_duplicates_flagged']} near duplicates "
-                   f"(same route within {t['near_duplicate_seconds']}{NBSP}s, mostly people riding together)"),
+                   f"(same route within {t['near_duplicate_seconds']}{NBSP}s, likely people riding together)"),
             bullet(B("Also flagged: "), f"{t['duration_outliers_flagged']:,} trips over 24 h "
                    f"({t['duration_outliers_without_end_station']:,} never docked); "
                    f"{t['rows_started_before_study_period']} that started June 30, counted only as July 1 arrivals"),
@@ -1250,7 +1254,7 @@ class Report:
             bullet(B("Trips → NOAA: "), f"{tw['trip_rows_without_weather_day']} trips that started on "
                    f"{next(iter(tw['unmatched_by_trip_date']), 'another day')}, before the study period, and ended on "
                    f"{next(iter(tw['unmatched_by_end_date']), 'a study day')}"),
-            bullet(B("GBFS → trips: "), f"{st_s['gbfs_stations_with_no_trip_rows']} stations had no Q3 trips (opened later)"),
+            bullet(B("GBFS → trips: "), f"{st_s['gbfs_stations_with_no_trip_rows']} stations had no Q3 trips (opened later or not in service)"),
             bullet(B("Stations → regions: "), f"{sr['stations_null_region_id']} without a region_id ({self.unassigned})"),
             para(("Every join, both sides: next slide", {"italic": True, "color": GRAY}), before=6),
         ], size=11.5, before=6, line=1.25)
@@ -1295,7 +1299,7 @@ class Report:
             ["Stations → regions", "stations", f"{sr['stations_null_region_id']}",
              f"No region_id: newer areas ({self.unassigned}) → 'Unassigned'"],
             ["Regions → stations", "regions", f"{len(sr['regions_with_no_stations'])}",
-             "Operator or legacy regions (Lyft, Motivate, 8D, Quincy, Hingham)"],
+             "Operator, legacy or placeholder regions (Unassigned, Lyft, Motivate, 8D, Quincy, Hingham twice)"],
         ]
         th = add_table(cont, x, y, [2.3, 1.0, 1.05, 6.75], ["Join", "Side", "Rows", "Hypothesized reason"], rows,
                        size=11, row_h=0.33, align=[L, L, R, L], max_h=h - 0.36)
@@ -1437,8 +1441,8 @@ class Report:
                               before=0 if i == 0 else 7, line=1.2))
             limit = int(w / text_w("M", 8.5, MONO)) - 1
             paras += [para(M(self.elide(line, limit), 8.5, color=SLATE), before=1, line=1.15) for line in self.excerpt(q)]
-        paras.append(para((f"Saved as Athena named queries in workgroup {self.d.serve['workgroup']}; every run updates them in "
-                           "place and executes the stored SQL. Floci keeps no CREATE VIEW, so saved queries stand in for "
+        paras.append(para((f"Saved as Athena named queries in workgroup {self.d.serve['workgroup']}; the first run creates them, "
+                           "re-runs update them in place, and each run executes the stored SQL. Floci keeps no CREATE VIEW, so saved queries stand in for "
                            "views. Full SQL: Appendix B.", {"italic": True}), size=10.5, color=GRAY, before=10, line=1.2))
         add_text(s, x, y, w, h, paras, size=10.5)
         return s
@@ -1517,7 +1521,7 @@ class Report:
         color_points(plot.series[0], [RED if r["region_name"] in most else NAVY for r in reg])
         hide_value_axis(gf.chart)
         add_text(sl, x, y + 3.38, w, 0.6, "Departures per dock on wet days (at least 0.01 in of rain at Logan) vs. dry days "
-                 "of the same month and day type. Red: the three most rain-sensitive. * Unassigned = stations without a "
+                 "of the same month and day type. Red: the three most rain-sensitive municipalities. * Unassigned = stations without a "
                  f"GBFS region_id ({self.unassigned_towns}). Saved query bq1_region_weather_sensitivity.", size=10,
                  color=GRAY, line=1.2)
         x, y, w, h = add_card(sl, 8.0, 1.68, 4.44, 4.70, heading="Who stops riding, and heat")
